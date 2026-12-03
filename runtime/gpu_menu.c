@@ -70,14 +70,14 @@ int menu_visible(void)
     return open_ || (toast_until && (toast_until == 1 || GetTickCount64() < toast_until)); }
 
 /* ---- keys from the window's thread ---------------------------------------------------- */
-static volatile LONG q[64], q_head, q_tail;
+static volatile LONG q[512], q_head, q_tail;
 
 static void push(LONG v)
 {
     LONG h = q_head;
-    if (h - q_tail >= 64)
+    if (h - q_tail >= 512)
         return;
-    q[h & 63] = v;
+    q[h & 511] = v;
     InterlockedExchange(&q_head, h + 1);
 }
 
@@ -159,6 +159,7 @@ enum {
     R_UI_LANGUAGE, R_LANGUAGE, R_VOLUME, R_UW_ONLINE, R_OPEN_LOGS, R_RESTART, R_QUIT, R_REMAP_BACK, R_MODS_STATE, R_MOD_CODE, R_MODS_OFF, R_LAN_ROOMS,
     R_KEYS, R_KEYS_BACK, R_KEYS_RESET, R_RENDERER, R_ROOMS_PREV, R_ROOMS_NEXT, R_ROOMS_GAME_PAGE, R_RUNAHEAD, R_NET_ROLLBACK, R_NET_DELAY, R_NET_REGION,
     R_FRAMERATE, R_MOTION,
+    R_YUZU_SERVER, R_YUZU_NICKNAME, R_YUZU_PASSWORD, R_YUZU_PROFILE, R_YUZU_CONNECT, R_YUZU_DISCONNECT, R_YUZU_OPEN_PANEL,
     R_PADSEL_FIRST = 300, /* + the controller's place (PAD_SLOTS at most): opens its settings */
     R_REMAP_FIRST = 100,  /* + console button */
     R_MOD_FIRST = 200,    /* + the mod's place in mods.json (MENU_MODS at most) */
@@ -168,7 +169,7 @@ enum {
     R_ASSIGN, R_ASSIGN_BACK, R_ASSIGN_WAIT, R_REMAP_RESET, R_STICKS_RESET, R_RUMBLE_RESET, R_CTRLS, R_CTRLS_BACK,
     R_ROOM_FIRST = 600    /* + the room's place on the page of rooms shown (ROOM_PAGE at most); the plain ids before R_REMAP_FIRST (100) stay under it */
 };
-_Static_assert(R_MOTION < R_REMAP_FIRST, "the plain row ids must stay under R_REMAP_FIRST");
+_Static_assert(R_YUZU_OPEN_PANEL < R_REMAP_FIRST, "the plain row ids must stay under R_REMAP_FIRST");
 #define IS_KEY(id) ((id) >= R_KEY_FIRST && (id) < R_KEY_FIRST + PAD_KEYS)
 #define IS_REMAP(id) ((id) >= R_REMAP_FIRST && (id) < R_REMAP_FIRST + 16)
 
@@ -251,6 +252,10 @@ static char osk_title[160], osk_text[1024];
 static int osk_max = 32, osk_min, osk_scripted; /* (osk_scripted: SSBU_MENU_OSK's, nobody waits for it) */
 
 static struct { int mode; char custom[128], code[40], name[40]; int direct, protocol, rollback; } net;
+static struct {
+    int loaded, password_edited;
+    char server[256], nickname[33], password[129], profile[16];
+} yuzu_ui;
 enum { NET_PUBLIC, NET_PRIVATE, NET_CUSTOM, NET_OFFLINE, NET_LAN, NET_MODE_COUNT };
 /* (the first choice is the official lobby: relay only, one server a region - net_region.c. OpenSmash 0.5.0: Epic Online
  * Services are gone, and an "eos" line in online_server.txt reads as the official lobby, net_relay.c) */
@@ -784,6 +789,20 @@ static void room_rows(void)
 /* The yuzu-compatible client (net_yuzu.c, SSBU_NET_BACKEND=yuzu): its backend is net_backend_candidate. */
 static int yuzu_client(void) { return net_backend && net_backend == net_backend_candidate; }
 
+static void yuzu_ui_sync(void)
+{
+    if (yuzu_ui.loaded || !net_backend || !net_backend->get_config)
+        return;
+    NetYuzuConfig cfg = {0};
+    net_backend->get_config(&cfg);
+    snprintf(yuzu_ui.server, sizeof yuzu_ui.server, "%s", cfg.server);
+    snprintf(yuzu_ui.nickname, sizeof yuzu_ui.nickname, "%s", cfg.nickname[0] ? cfg.nickname : "OpenSmash");
+    snprintf(yuzu_ui.profile, sizeof yuzu_ui.profile, "%s", !strcmp(cfg.profile, "yuzu") ? "yuzu" : "eden");
+    yuzu_ui.password[0] = 0;
+    yuzu_ui.password_edited = 0;
+    yuzu_ui.loaded = 1;
+}
+
 static void build_lobby(int fresh)
 {
     if (net_configured() && yuzu_client())
@@ -791,6 +810,12 @@ static void build_lobby(int fresh)
         Row *r = add(R_LOBBY, K_INFO, W_NONE, "yuzu room",
                      "Play in Local Wireless > Create a Room or Rooms List. OpenSmash lobby matchmaking and Quickplay are unavailable in this mode.");
         snprintf(r->value, sizeof r->value, ui_text("Use Local Wireless"));
+        if (net_backend->connect)
+        {
+            r = add(R_YUZU_OPEN_PANEL, K_ACTION, W_NOW, "Connection panel",
+                    "Open the Online tab to connect to a room server or switch servers.");
+            snprintf(r->value, sizeof r->value, "%s", ui_text("Open Online tab"));
+        }
         return;
     }
     nlobby_rooms = net_rooms_get(lobby_rooms, LOBBY_ROOMS, &rooms_state);
@@ -1323,6 +1348,39 @@ static void build(void)
                                                                                             : "offline");
         if (yuzu_client())
         {
+            if (net_backend->get_config && net_backend->connect)
+            {
+                yuzu_ui_sync();
+                NetYuzuConfig cfg = {0};
+                net_backend->get_config(&cfg);
+                int has_pwd = yuzu_ui.password_edited ? yuzu_ui.password[0] != 0 : cfg.has_password;
+                int active = cfg.connected || cfg.active;
+                r = add(R_YUZU_SERVER, K_TEXT, W_NOW, "Room server",
+                        "Room server address (host:port). Type or press Ctrl+V to paste, then select Connect.");
+                snprintf(r->value, sizeof r->value, "%s", yuzu_ui.server[0] ? yuzu_ui.server : "(not set)");
+                r = add(R_YUZU_NICKNAME, K_TEXT, W_NOW, "Room nickname",
+                        "4-20 ASCII letters, digits, spaces, dots, underscores or hyphens.");
+                snprintf(r->value, sizeof r->value, "%s", yuzu_ui.nickname[0] ? yuzu_ui.nickname : "OpenSmash");
+                r = add(R_YUZU_PASSWORD, K_TEXT, W_NOW, "Room password",
+                        "Optional room password (kept in memory only, never saved to disk).");
+                snprintf(r->value, sizeof r->value, "%s", has_pwd ? "********" : "(none)");
+                r = add(R_YUZU_PROFILE, K_CHOICE, W_NOW, "Compatibility",
+                        "Packet compatibility format for the room server.");
+                snprintf(r->value, sizeof r->value, "%s", !strcmp(yuzu_ui.profile, "yuzu") ? "Historical yuzu" : "Eden / compatible");
+                r = add(R_YUZU_CONNECT, K_ACTION, W_NOW, active ? "Switch / Reconnect" : "Connect",
+                        "Connect to the room server above, or switch to a new server without restarting the game.");
+                snprintf(r->value, sizeof r->value, "%s", yuzu_ui.server[0] ? yuzu_ui.server : "(enter server first)");
+                if (active && net_backend->disconnect)
+                {
+                    add(R_YUZU_DISCONNECT, K_ACTION, W_NOW, "Disconnect",
+                        "Disconnect from the current room server without closing the game.");
+                }
+                r = add(R_NET_MODE, K_INFO, W_NONE, "Connection", "Play in Local Wireless > Create a Room or Rooms List.");
+                snprintf(r->value, sizeof r->value, "%s", ui_text("yuzu compatible (client)"));
+                r = add(R_NET_PROTOCOL, K_INFO, W_NONE, "Room protocol", "Game traffic uses the room server. OpenSmash P2P, matchmaking and rollback are unavailable.");
+                snprintf(r->value, sizeof r->value, "%s", ui_text("yuzu version 1"));
+                break;
+            }
             r = add(R_NET_MODE, K_INFO, W_NONE, "Connection", "Change the room server and nickname in the launcher: Settings > Yuzu room.");
             snprintf(r->value, sizeof r->value, ui_text("yuzu compatible (client)"));
             r = add(R_NET_NAME, K_INFO, W_NONE, "Your name", "The nickname used to join this existing room server.");
@@ -1585,8 +1643,12 @@ static void start_edit(int id)
 {
     editing = id;
     grid_r = grid_c = 0;
-    const char *v = id == R_NET_CODE ? net.code : id == R_NET_SERVER ? net.custom
-                                                                     : net.name;
+    const char *v = id == R_NET_CODE       ? net.code
+                    : id == R_NET_SERVER   ? net.custom
+                    : id == R_YUZU_SERVER  ? yuzu_ui.server
+                    : id == R_YUZU_NICKNAME ? yuzu_ui.nickname
+                    : id == R_YUZU_PASSWORD ? (yuzu_ui.password_edited ? yuzu_ui.password : "")
+                                            : net.name;
     snprintf(edit_buf, sizeof edit_buf, "%s", v);
 }
 
@@ -1607,12 +1669,31 @@ static void finish_edit(void)
         close_menu();
         return;
     }
+    if (editing == R_YUZU_PASSWORD)
+    {
+        snprintf(yuzu_ui.password, sizeof yuzu_ui.password, "%s", edit_buf);
+        yuzu_ui.password_edited = 1;
+        editing = 0;
+        return;
+    }
+    if (editing == R_YUZU_NICKNAME)
+    {
+        snprintf(yuzu_ui.nickname, sizeof yuzu_ui.nickname, "%s", edit_buf);
+        editing = 0;
+        return;
+    }
     char *s = edit_buf;
     while (*s == ' ')
         s++;
     size_t n = strlen(s);
     while (n && s[n - 1] == ' ')
         s[--n] = 0;
+    if (editing == R_YUZU_SERVER)
+    {
+        snprintf(yuzu_ui.server, sizeof yuzu_ui.server, "%s", s);
+        editing = 0;
+        return;
+    }
     if (editing == R_NET_NAME)
     {
         if (*s)
@@ -1964,6 +2045,10 @@ static void change(const Row *row, int dir)
         net.protocol = net.protocol == NET_PROTOCOL_V3 ? NET_PROTOCOL : NET_PROTOCOL_V3;
         settings_line_write(config_path(CONFIG_ONLINE_PROTOCOL), net.protocol == NET_PROTOCOL_V3 ? "3" : "2");
         break;
+    case R_YUZU_PROFILE:
+        (void)dir;
+        snprintf(yuzu_ui.profile, sizeof yuzu_ui.profile, "%s", !strcmp(yuzu_ui.profile, "yuzu") ? "eden" : "yuzu");
+        break;
     default:
         return;
     }
@@ -2296,6 +2381,42 @@ static void action(const Row *row)
             menu_mods[i].on = 0;
         changed(W_RESTART);
         break;
+    case R_YUZU_OPEN_PANEL:
+        yuzu_ui_sync();
+        page = P_ONLINE;
+        foot = 0;
+        break;
+    case R_YUZU_CONNECT:
+        if (net_backend && net_backend->connect)
+        {
+            NetYuzuConfig cfg = {0};
+            if (net_backend->get_config)
+                net_backend->get_config(&cfg);
+            int was_active = cfg.connected || cfg.active;
+            char err[256] = "";
+            if (net_backend->connect(yuzu_ui.server, yuzu_ui.nickname, yuzu_ui.password_edited ? yuzu_ui.password : NULL, yuzu_ui.profile, err, sizeof err))
+            {
+                memset(yuzu_ui.password, 0, sizeof yuzu_ui.password);
+                yuzu_ui.password_edited = 0;
+                menu_toast(was_active ? "Switching room server..." : "Connecting to room server...");
+            }
+            else
+                menu_toast(err[0] ? err : "Could not connect to room server");
+        }
+        break;
+    case R_YUZU_DISCONNECT:
+        if (net_backend && net_backend->disconnect)
+        {
+            net_backend->disconnect();
+            for (int i = 0; i < nrows; i++)
+                if (rows[i].id == R_YUZU_CONNECT)
+                {
+                    sel[P_ONLINE] = i;
+                    break;
+                }
+            menu_toast("Disconnected from room server");
+        }
+        break;
     }
 }
 
@@ -2405,9 +2526,13 @@ static int grid_cols(int r) { return r == GRID_ROWS - 1 ? 1 + 4 : GRID_COLS; }
 static void edit_event(int ev, unsigned ch)
 {
     size_t n = strlen(edit_buf);
-    size_t max = editing == R_NET_NAME ? 32 : editing == R_NET_SERVER ? 60
-                                          : editing == R_OSK          ? (size_t)osk_max
-                                                                      : 32;
+    size_t max = editing == R_NET_NAME        ? 32
+                 : editing == R_NET_SERVER    ? 60
+                 : editing == R_YUZU_SERVER   ? 255
+                 : editing == R_YUZU_NICKNAME ? 20
+                 : editing == R_YUZU_PASSWORD ? 128
+                 : editing == R_OSK           ? (size_t)osk_max
+                                              : 32;
     switch (ev)
     {
     case EV_CHAR:
@@ -2889,6 +3014,27 @@ static int script_events(void)
 int menu_frame(int *overlay, int f3)
 {
     if (!ui_locale_initialized) ui_locale_load(display_ini_path());
+    static int yuzu_panel_checked;
+    if (!yuzu_panel_checked)
+    {
+        yuzu_panel_checked = 1;
+        net_configured();
+        const char *op = getenv("SSBU_YUZU_OPEN_PANEL");
+        if (yuzu_client() && op && !strcmp(op, "1") && !open_)
+        {
+            open_menu();
+            page = P_ONLINE;
+            yuzu_ui_sync();
+            build();
+            int target_id = yuzu_ui.server[0] ? R_YUZU_CONNECT : R_YUZU_SERVER;
+            for (int i = 0; i < nrows; i++)
+                if (rows[i].id == target_id)
+                {
+                    sel[P_ONLINE] = i;
+                    break;
+                }
+        }
+    }
     ULONGLONG now = GetTickCount64();
     overlay_on = overlay;
     for (u32 s = 0; s < PAD_SLOTS; s++)
@@ -2949,7 +3095,7 @@ int menu_frame(int *overlay, int f3)
         mouse_hover();
     while (q_tail != q_head)
     {
-        LONG v = q[q_tail & 63];
+        LONG v = q[q_tail & 511];
         InterlockedIncrement(&q_tail);
         if (now < capture_quiet)
             continue; /* (the key just bound: not also a press in the menu) */
@@ -3362,10 +3508,17 @@ void menu_draw(float w, float h)
         }
         ovl_text(lx, y, size, !pick ? DIM : WHITE, r->label);
         char v[480];
+        int raw_val = r->kind == K_TEXT || r->id == R_NET_NAME || r->id == R_NET_STATUS || r->id == R_MOD_CODE;
+        if (r->id == R_YUZU_SERVER && !strcmp(r->value, "(not set)"))
+            raw_val = 0;
+        if (r->id == R_YUZU_PASSWORD && (!strcmp(r->value, "(none)") || !strcmp(r->value, "********")))
+            raw_val = 0;
+        if (r->id == R_YUZU_CONNECT && strcmp(r->value, "(enter server first)") != 0)
+            raw_val = 1;
         if (r->kind == K_CHOICE && on)
-            snprintf(v, sizeof v, "< %s >", (r->kind == K_TEXT || r->id == R_NET_NAME || r->id == R_NET_STATUS || r->id == R_MOD_CODE ? r->value : ui_text(r->value)));
+            snprintf(v, sizeof v, "< %s >", raw_val ? r->value : ui_text(r->value));
         else
-            snprintf(v, sizeof v, "%s", (r->kind == K_TEXT || r->id == R_NET_NAME || r->id == R_NET_STATUS || r->id == R_MOD_CODE ? r->value : ui_text(r->value)));
+            snprintf(v, sizeof v, "%s", raw_val ? r->value : ui_text(r->value));
         /* the right edge: a note in words; otherwise nothing for "now" (most rows) and a small amber square for "next start"
          * (the help line says so in words) */
         const char *tag = r->note[0] ? r->note : "";
@@ -3458,11 +3611,28 @@ void menu_draw(float w, float h)
     {
         float bw = 900 * s, bh = 600 * s, bx = (w - bw) / 2, by = (h - bh) / 2, cs = 56 * s;
         modal_box(w, h, bx, by, bw, bh, s);
-        ovl_text(bx + 36 * s, by + 28 * s, 30 * s, GREY, editing == R_OSK ? osk_title : ui_text(editing == R_NET_NAME ? "Your name"
-                                                                                    : editing == R_NET_CODE   ? "Lobby code"
-                                                                                                              : "Server (host:port)"));
-        char t[80];
-        snprintf(t, sizeof t, "%s_", edit_buf);
+        ovl_text(bx + 36 * s, by + 28 * s, 30 * s, GREY,
+                 editing == R_OSK              ? osk_title
+                 : editing == R_NET_NAME       ? ui_text("Your name")
+                 : editing == R_NET_CODE       ? ui_text("Lobby code")
+                 : editing == R_YUZU_SERVER    ? ui_text("Room server (host:port)")
+                 : editing == R_YUZU_NICKNAME  ? ui_text("Room nickname")
+                 : editing == R_YUZU_PASSWORD  ? ui_text("Room password")
+                                               : ui_text("Server (host:port)"));
+        char t[280];
+        size_t elen = strlen(edit_buf);
+        if (editing == R_YUZU_PASSWORD)
+        {
+            size_t shown_len = elen > 46 ? 46 : elen;
+            memset(t, '*', shown_len);
+            t[shown_len] = '_';
+            t[shown_len + 1] = 0;
+        }
+        else
+        {
+            const char *shown = elen > 46 ? edit_buf + elen - 46 : edit_buf;
+            snprintf(t, sizeof t, "%s_", shown);
+        }
         ovl_rect(bx + 30 * s, by + 72 * s, bw - 60 * s, 56 * s, OVL_RGBA(16, 18, 26, 255));
         ovl_text(bx + 44 * s, by + 82 * s, 34 * s, WHITE, t);
         float gx = bx + (bw - GRID_COLS * cs) / 2, gy = by + 160 * s;

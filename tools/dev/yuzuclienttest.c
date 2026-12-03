@@ -99,6 +99,19 @@ int main(void){
   } else if(!strcmp(cmd,"udprecv")){
    u8 data[2048]={0},addr[16]={0};u32 alen=16;c.x[0]=fd;c.x[1]=(u64)data;c.x[2]=sizeof data;c.x[3]=0x80;c.x[4]=(u64)addr;c.x[5]=(u64)&alen;
    CALL(_ZN2nn6socket8RecvFromEiPvmiP8sockaddrPj);printf("recv %lld ",(i64)c.x[0]);if((i64)c.x[0]>=0)hex(data,(size_t)c.x[0]);puts("");
+  } else if(!strcmp(cmd,"yuzu-connect")){
+   char srv[256]={0},nick[64]={0},pwd[256]={0},prof[32]={0},err[256]={0};
+   int n=sscanf(line,"%*s %255s %63s %255s %31s",srv,nick,pwd,prof);
+   if(n<2 || !net_backend || !net_backend->connect) puts("connect 0 unsupported");
+   else {
+    const char *p=(n>=3 && strcmp(pwd,"-"))?pwd:"";
+    const char *pr=(n>=4)?prof:"eden";
+    int ok=net_backend->connect(srv,nick,p,pr,err,sizeof err);
+    printf("connect %d %s\n",ok,ok?"ok":err);
+   }
+  } else if(!strcmp(cmd,"yuzu-disconnect")){
+   if(!net_backend || !net_backend->disconnect) puts("error");
+   else { net_backend->disconnect(); puts("disconnected"); }
   } else puts("error");
  }
  return 0;

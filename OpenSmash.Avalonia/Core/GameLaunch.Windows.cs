@@ -24,6 +24,8 @@ public static partial class GameLaunch
             Input = input.DangerousGetHandle(), Output = output.SafeFileHandle.DangerousGetHandle(), Error = output.SafeFileHandle.DangerousGetHandle() };
         var info = command.StartInfo();
         foreach (string key in Commands.ClearedGameVariables) info.Environment.Remove(key);
+        if (command.Environment != null)
+            foreach (var entry in command.Environment) info.Environment[entry.Key] = entry.Value;
         string environment = string.Join('\0', info.Environment.OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase).Select(e => e.Key + "=" + e.Value)) + "\0\0";
         IntPtr block = Marshal.StringToHGlobalUni(environment);
         try
@@ -34,7 +36,11 @@ public static partial class GameLaunch
             CloseHandle(process.Thread);
             return new Child(new SafeProcessHandle(process.Process, true), (int)process.Id);
         }
-        finally { Marshal.FreeHGlobal(block); }
+        finally
+        {
+            info.Environment.Remove("SSBU_YUZU_PASSWORD");
+            Marshal.FreeHGlobal(block);
+        }
     }
 
     // CommandLineToArgvW / C runtime quoting; no shell expansion of %, &, quotes or spaces.

@@ -26,6 +26,20 @@ namespace OpenSmash.Launcher
             {
                 // (no lobby line yet: the official lobby, the launchers' default - OpenSmash.Core.OnlineSettings)
                 OpenSmash.Core.OnlineSettings.EnsureLine(GameFolder.ConfigFile(built, "online_server.txt"));
+                string launcherIni = GameFolder.ConfigFile(built, "launcher.ini");
+                string backend = IniValue(launcherIni, "opensmash", "net_backend");
+                if (OpenSmash.Core.YuzuRoomSettings.Supported && string.Equals(backend, OpenSmash.Core.OnlineSettings.Yuzu, StringComparison.OrdinalIgnoreCase))
+                {
+                    var yuzu = OpenSmash.Core.YuzuRoomSettings.Load(built);
+                    string exe = Path.Combine(GameFolder.BuildDir(built), "ssbu.exe");
+                    if (yuzu.Validate("", requireServer: false) == null && OpenSmash.Core.YuzuRoomSettings.HasClientLibraries(built)
+                        && OpenSmash.Core.YuzuRoomSettings.CheckGameExecutableAsync(exe).GetAwaiter().GetResult() == null)
+                    {
+                        using var yuzuGame = GameFolder.StartGame(built, null, yuzu.BuildGameEnvironment("", deferConnect: true, openPanel: true));
+                        yuzuGame?.WaitForExit();
+                        return;
+                    }
+                }
                 // (v0.5.0) the signed-in account's lobby ticket, kept fresh while the game runs
                 string? pass = null;
                 OpenSmash.Core.OnlinePass? keeper = null;
@@ -119,6 +133,29 @@ namespace OpenSmash.Launcher
             Application.Run(launcher);
         }
 
+        static string IniValue(string path, string section, string key)
+        {
+            if (!File.Exists(path)) return "";
+            bool inSection = section == "";
+            foreach (string raw in File.ReadAllLines(path))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || line[0] == ';' || line[0] == '#') continue;
+                if (line[0] == '[')
+                {
+                    int end = line.IndexOf(']');
+                    string name = end > 1 ? line.Substring(1, end - 1).Trim() : "";
+                    inSection = section != "" && name.Equals(section, StringComparison.OrdinalIgnoreCase);
+                    continue;
+                }
+                if (!inSection) continue;
+                int eq = line.IndexOf('=');
+                if (eq > 0 && line.Substring(0, eq).Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
+                    return line.Substring(eq + 1).Trim();
+            }
+            return "";
+        }
+
         // ---------------------------------------------------------------------------
         // P/Invoke for DPI awareness
         [DllImport("user32.dll")]
@@ -154,11 +191,10 @@ namespace OpenSmash.Launcher
     // What the setup and Play SSBU.bat do, so the window and those files start the same game.
     static class GameFolder
     {
-        static readonly string[] ClearedVars =
-        {
-            "SSBU_NET_BACKEND", "SSBU_YUZU_PASSWORD", "SSBU_YUZU_TOKEN", "SSBU_DATA_ROOT", "SSBU_INPUT", "SSBU_RENDERER", "SSBU_DISPLAY", "SSBU_NET_HOST", "SSBU_NET_RELAY", "SSBU_NET_BIND",
-            "SSBU_NET_ROOM", "SSBU_NET_NAME", "SSBU_NET_DIRECT", "SSBU_NET_PORT"
-        };
+        static readonly string[] ClearedVars = OpenSmash.Core.YuzuRoomSettings.ClearedGameVariables
+            .Concat(new[] { "SSBU_RENDERER", "SSBU_DISPLAY" })
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
         // The setup: tools\install_opensmash.ps1, else tools\install_windowsmash.ps1 in a copy from before the rename
         // (the same installer; this launcher can be newer than the folder it updates).
@@ -197,7 +233,7 @@ namespace OpenSmash.Launcher
         [DllImport("user32.dll")]
         static extern bool AllowSetForegroundWindow(int dwProcessId);
 
-        public static Process? StartGame(string repo, string? onlinePassFile = null)
+        public static Process? StartGame(string repo, string? onlinePassFile = null, IReadOnlyDictionary<string, string>? extraEnv = null)
         {
             string exe = Path.Combine(BuildDir(repo), "ssbu.exe");
             if (!File.Exists(exe)) return null;
@@ -219,6 +255,11 @@ namespace OpenSmash.Launcher
             foreach (string v in ClearedVars) psi.EnvironmentVariables.Remove(v);
             psi.EnvironmentVariables[OpenSmash.Core.VersionInfo.EnvName] = OpenSmash.Core.VersionInfo.Launcher;   // (the game's Esc menu shows it)
             if (onlinePassFile != null) psi.EnvironmentVariables["SSBU_ONLINE_TICKET_FILE"] = onlinePassFile;   // (v0.5.0: the account's lobby ticket)
+            if (extraEnv != null)
+            {
+                foreach (var entry in extraEnv)
+                    psi.EnvironmentVariables[entry.Key] = entry.Value;
+            }
             var proc = StartLogged(psi, log);
             if (proc != null) try { AllowSetForegroundWindow(proc.Id); } catch { }
             return proc;
@@ -260,7 +301,9 @@ namespace OpenSmash.Launcher
         internal static Process? StartLogged(ProcessStartInfo psi, string log)
         {
             var logLock = new object();
-            var proc = Process.Start(psi);
+            Process? proc;
+            try { proc = Process.Start(psi); }
+            finally { psi.EnvironmentVariables.Remove("SSBU_YUZU_PASSWORD"); }
             if (proc == null) return null;
             void Write(string? line)
             {

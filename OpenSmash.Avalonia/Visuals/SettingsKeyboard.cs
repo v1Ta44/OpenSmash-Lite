@@ -29,7 +29,7 @@ public sealed partial class ClassicSurface
         }
         if(key is Key.Up or Key.Down)
         {
-            _keys=true;int start=SectionStart(_settingsTab);_sel=Math.Clamp(_sel+(key==Key.Up?-1:1),start,Math.Max(start,start+_settingsTabs[_settingsTab].SettingKeys.Length-1));
+            _keys=true;int start=SectionStart(_settingsTab);_sel=Math.Clamp(_sel+(key==Key.Up?-1:1),start,Math.Max(start,start+_settingsTabs[_settingsTab].SettingKeys.Count(SettingVisible)-1));
             if(_sel<_rowTop.Length){float top=_rowTop[_sel],bottom=top+_settingsRowH;if(top<_settingsScroll)_settingsScroll=top;else if(bottom>_settingsScroll+_settingsViewH)_settingsScroll=Math.Clamp(bottom-_settingsViewH,0,_settingsMaxScroll);}
             return true;
         }
@@ -44,7 +44,6 @@ public sealed partial class ClassicSurface
         if(key==Key.Enter)
         {
             if(_settingsTabs[_settingsTab].Name.Equals("Update",StringComparison.OrdinalIgnoreCase))ActionRequested?.Invoke(_updateState=="available"?"update:apply":"update:check");
-            else if(_settingsTabs[_settingsTab].Name=="Advanced")Activate("nav:rooms");   // rooms: RoomsArtwork.cs
             else if(selected!=null&&!selected.Slider)Activate("set:"+Array.IndexOf(_settings,selected));
             return true;
         }

@@ -241,6 +241,21 @@ static partial class Tests
             Write("lobby", "custom");
             Write("lobby", "auto");
             Check(File.ReadAllText(server).Trim() == "auto" && values2["code"] == "" && values2["server"] == "" && File.ReadAllText(direct).Trim() == "off", "back and forth: the official lobby, consistent");
+            var settings2 = (Setting[])typeof(LauncherForm).GetField("_settings", flags)!.GetValue(form2)!;
+            bool On2(string key) => (bool)typeof(LauncherForm).GetMethod("SettingOn", flags)!.Invoke(form2, new object[] { settings2.First(x => x.Key == key) })!;
+            Write("lobby", OpenSmash.Core.OnlineSettings.Yuzu);
+            Check(On2("yuzu_server") && On2("yuzu_nickname") && On2("yuzu_password") && On2("yuzu_profile") && !On2("name") && !On2("region") && !On2("direct"),
+                  "yuzu lobby: room fields shown, native online fields hidden");
+            Write("yuzu_server", "room.example:24872");
+            Write("yuzu_nickname", "TestGuest");
+            Write("yuzu_profile", "yuzu");
+            Write("yuzu_password", "secret-pwd");
+            Check(File.ReadAllText(server).Trim() == "auto", "yuzu lobby keeps native online_server.txt intact");
+            Check(IniOf("net_backend") == "yuzu" && OpenSmash.Core.YuzuRoomSettings.Load(repo).Profile == "yuzu", "yuzu lobby persisted");
+            Check(!File.ReadAllText(OpenSmash.Core.YuzuRoomSettings.ConfigPath(repo)).Contains("secret-pwd") && !File.ReadAllText(ini).Contains("secret-pwd"),
+                  "yuzu password never saved to disk");
+            Write("lobby", "auto");
+            Check(IniOf("net_backend") == "native" && File.ReadAllText(server).Trim() == "auto", "switching back to official lobby resets net_backend");
         }
         File.WriteAllText(server, "");   // (an online_server.txt without a line: the official lobby)
         Check(OpenSmash.Core.OnlineSettings.EnsureLine(server) && File.ReadAllText(server).Trim() == "auto" && !OpenSmash.Core.OnlineSettings.EnsureLine(server), "an empty online_server.txt becomes the official lobby, once");

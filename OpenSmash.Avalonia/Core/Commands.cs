@@ -61,8 +61,8 @@ public static class Commands
         if(p.Platform==DesktopPlatform.Linux&&File.Exists(askpass))values["SUDO_ASKPASS"]=askpass;
         return values;
     }
-    public static readonly string[] ClearedGameVariables = ["SSBU_NET_BACKEND", "SSBU_DATA_ROOT", "SSBU_INPUT", "SSBU_RENDERER",
-        "SSBU_NET_HOST", "SSBU_NET_RELAY", "SSBU_NET_BIND", "SSBU_NET_ROOM", "SSBU_NET_NAME", "SSBU_NET_DIRECT", "SSBU_NET_PORT"];
+    public static readonly string[] ClearedGameVariables = YuzuRoomSettings.ClearedGameVariables
+        .Concat(["SSBU_RENDERER", "SSBU_DISPLAY"]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
     public static Command Play(Project project, bool online) => project.Platform switch
     {

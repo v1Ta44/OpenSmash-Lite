@@ -751,8 +751,47 @@ static class Program
             Check(OnlineSettings.Shown("region", "auto") && OnlineSettings.Shown("region", "private") && !OnlineSettings.Shown("region", "auto", true) && !OnlineSettings.Shown("region", "custom")
                   && !OnlineSettings.Shown("code", "auto") && OnlineSettings.Shown("code", "private") && !OnlineSettings.Shown("direct", "auto") && !OnlineSettings.Shown("direct", "private")
                   && OnlineSettings.Shown("direct", "lan") && OnlineSettings.Shown("server", "custom") && !OnlineSettings.Shown("name", "offline"), "online: the rows each choice shows");
+            OnlineSettings.Choose(v, OnlineSettings.Yuzu);
+            Check(v["lobby"] == OnlineSettings.Yuzu && !OnlineSettings.Shown("name", OnlineSettings.Yuzu) && !OnlineSettings.Shown("code", OnlineSettings.Yuzu)
+                  && !OnlineSettings.Shown("server", OnlineSettings.Yuzu) && !OnlineSettings.Shown("direct", OnlineSettings.Yuzu) && !OnlineSettings.Shown("region", OnlineSettings.Yuzu)
+                  && OnlineSettings.Shown("yuzu_server", OnlineSettings.Yuzu) && OnlineSettings.Shown("yuzu_nickname", OnlineSettings.Yuzu)
+                  && OnlineSettings.Shown("yuzu_password", OnlineSettings.Yuzu) && OnlineSettings.Shown("yuzu_profile", OnlineSettings.Yuzu)
+                  && !OnlineSettings.Shown("yuzu_server", "auto"), "online: yuzu rows shown only for yuzu lobby");
+            OnlineSettings.Choose(v, "auto");
+            Check(v["lobby"] == "auto" && v["direct"] == "off", "online: switching back from yuzu to official resets direct off");
             Check(OnlineSettings.Missing("private", "", "") == "code" && OnlineSettings.Missing("custom", "", "") == "server" && OnlineSettings.Missing("custom", "", "host") == "server"
                   && OnlineSettings.Missing("custom", "", "my.host:39420") == null && OnlineSettings.Missing("auto", "", "") == null, "online: what a choice still needs");
+            // ---- YuzuRoomSettings (OpenSmash.Core/YuzuRoom.cs)
+            string yzRepo = Path.Combine(Path.GetTempPath(), "os-core-yuzu-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(yzRepo);
+                var yz = new YuzuRoomSettings { Server = "room.example:24872", Nickname = "TestGuest" };
+                Check(yz.Validate() == null, "yuzu: valid settings");
+                Check(yz.Validate(new string('密', 43)) != null && yz.Validate("a\0b") != null, "yuzu: invalid passwords rejected");
+                yz.Server = "bad host"; Check(yz.Validate() != null, "yuzu: invalid server rejected");
+                yz.Server = "room.example:24872";
+                yz.Save(yzRepo);
+                var yzLoaded = YuzuRoomSettings.Load(yzRepo);
+                Check(yzLoaded.Server == "room.example:24872" && yzLoaded.Nickname == "TestGuest" && yzLoaded.Profile == "eden", "yuzu: settings round trip");
+                Check(!File.ReadAllText(YuzuRoomSettings.ConfigPath(yzRepo)).Contains("password", StringComparison.OrdinalIgnoreCase), "yuzu: password never saved");
+                var yzEnv = yz.BuildGameEnvironment("secret-pass");
+                Check(yzEnv["SSBU_NET_BACKEND"] == "yuzu" && yzEnv["SSBU_YUZU_SERVER"] == "room.example:24872" && yzEnv["SSBU_YUZU_PASSWORD"] == "secret-pass"
+                      && yzEnv["SSBU_RB"] == "0" && yzEnv["SSBU_RUNAHEAD"] == "0", "yuzu: game env built cleanly");
+                var yzEmpty = new YuzuRoomSettings { Nickname = "TestGuest" };
+                Check(yzEmpty.Validate("", requireServer: false) == null && yzEmpty.Validate() != null, "yuzu: empty server deferred cleanly");
+                var yzPanelEnv = yzEmpty.BuildGameEnvironment("", deferConnect: true, openPanel: true);
+                Check(yzPanelEnv["SSBU_YUZU_DEFER_CONNECT"] == "1" && yzPanelEnv["SSBU_YUZU_OPEN_PANEL"] == "1"
+                      && YuzuRoomSettings.ClearedGameVariables.Contains("SSBU_YUZU_DEFER_CONNECT")
+                      && YuzuRoomSettings.ClearedGameVariables.Contains("SSBU_YUZU_OPEN_PANEL"), "yuzu: panel launch flags built and cleared");
+                Check(YuzuRoomSettings.RoomStatus("[yuzu] tx udp anything") == null, "yuzu: packet trace ignored");
+                Check(YuzuRoomSettings.RoomStatus("[yuzu] joined room as Guest")!.StartsWith("Connected"), "yuzu: joined status");
+                Check(YuzuRoomSettings.RoomStatus("[yuzu] wrong room password")!.Contains("rejected"), "yuzu: refusal status");
+                string yzLog = Path.Combine(yzRepo, "play.log");
+                File.WriteAllText(yzLog, "[yuzu] wrong room password\n" + new string('x', 150000) + "\n[gfx] window closed\n");
+                Check(YuzuRoomSettings.LogError(yzLog)!.Contains("password") && YuzuRoomSettings.EarlyExitMessage(yzLog).Contains("password"), "yuzu: bounded log refusal check");
+            }
+            finally { try { Directory.Delete(yzRepo, true); } catch { } }
             string reg = Path.Combine(Path.GetTempPath(), "os-core-online-" + Guid.NewGuid().ToString("N"));
             try
             {

@@ -55,7 +55,7 @@ static class SettingsChecks
         Check(surface.GetSetting("lobby") == "auto" && surface.GetSetting("direct") == "off" && surface.GetSetting("code") == "" && surface.GetSetting("name") == "", "fresh: no online file is the official lobby, direct off");
         before = before.Append("online_server.txt").Order(StringComparer.Ordinal).ToArray();
         Check(File.ReadAllText(Path.Combine(root, "online_server.txt")).Trim() == "auto", "fresh: the official lobby's line written");
-        Check(Field<string[]>(Setting(surface, "lobby"), "Values").SequenceEqual(SettingDefaults.Choices["lobby"]) && Field<string[]>(Setting(surface, "window"), "Values").SequenceEqual(SettingDefaults.Choices["window"]), "lists offer the game menu's choices");
+        Check(Field<string[]>(Setting(surface, "lobby"), "Values").SequenceEqual(SettingDefaults.LobbyValues(OpenSmash.Core.YuzuRoomSettings.Supported)) && Field<string[]>(Setting(surface, "window"), "Values").SequenceEqual(SettingDefaults.Choices["window"]), "lists offer the game menu's choices");
         Check(surface.ValidateSettingsForPlay() && Files(root).SequenceEqual(before), "fresh: Play writes no file (" + string.Join(", ", Files(root).Except(before)) + ")");
         string? asked = null; surface.ActionRequested += a => asked = a;
         surface.Activate("set:" + Array.IndexOf(Settings(surface), Setting(surface, "remap")));
@@ -159,5 +159,29 @@ static class SettingsChecks
         Check(File.ReadAllText(server).Trim() == "lan" && File.ReadAllText(direct).Trim() == "on", "LAN: direct connections back on");
         s2.ChangeSetting("lobby", "auto"); s2.ChangeSetting("lobby", "custom"); s2.ChangeSetting("lobby", "auto");
         Check(File.ReadAllText(server).Trim() == "auto" && s2.GetSetting("code") == "" && s2.GetSetting("server") == "" && File.ReadAllText(direct).Trim() == "off", "back and forth: the official lobby, consistent");
-        again.Close();
+        if (OpenSmash.Core.YuzuRoomSettings.Supported)
+        {
+            bool On2(string key) => (bool)typeof(ClassicSurface).GetMethod("SettingOn", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(s2, new[] { Setting(s2, key) })!;
+            s2.ChangeSetting("lobby", OpenSmash.Core.OnlineSettings.Yuzu);
+            Check(On2("yuzu_server") && On2("yuzu_nickname") && On2("yuzu_password") && On2("yuzu_profile") && !On2("name") && !On2("region") && !On2("direct"),
+                  "yuzu lobby: shows room fields and hides native online fields");
+            s2.ChangeSetting("yuzu_server", "room.example:24872");
+            s2.ChangeSetting("yuzu_nickname", "TestGuest");
+            s2.ChangeSetting("yuzu_profile", "yuzu");
+            s2.ChangeSetting("yuzu_password", "top-secret");
+            Check(File.ReadAllText(server).Trim() == "auto", "yuzu lobby: preserves native online_server.txt");
+            Check(File.ReadAllText(ini).Contains("net_backend = yuzu"), "yuzu lobby: persisted in launcher.ini");
+            var yzSaved = OpenSmash.Core.YuzuRoomSettings.Load(root);
+            Check(yzSaved.Server == "room.example:24872" && yzSaved.Nickname == "TestGuest" && yzSaved.Profile == "yuzu", "yuzu lobby: saved in config/yuzu_client.json");
+            Check(!File.ReadAllText(OpenSmash.Core.YuzuRoomSettings.ConfigPath(root)).Contains("top-secret") && !File.ReadAllText(ini).Contains("top-secret"),
+                  "yuzu lobby: password never saved to disk");
+            again.Close();
+            var yzRestart = new MainWindow([], root, enableBackgroundActions: false);
+            Check(yzRestart.Surface.GetSetting("lobby") == OpenSmash.Core.OnlineSettings.Yuzu && yzRestart.Surface.GetSetting("yuzu_password") == "",
+                  "after restart: yuzu lobby restored with empty password");
+            yzRestart.Surface.ChangeSetting("lobby", "auto");
+            Check(File.ReadAllText(ini).Contains("net_backend = native"), "switching back to native resets net_backend");
+            yzRestart.Close();
+        }
+        else again.Close();
     }}

@@ -23,7 +23,7 @@ int main(int argc,char **argv) {
     char path[4096]; const char *root=getenv("YUZU_TEST_ROOT");
     if(!root) return 90;
     const char *kind=argc>1 && !strcmp(argv[1],"--yuzu-client-check")?"feature":
-        argc>1 && strstr(argv[1],"skyline.py")?"prepare":
+        argc>1 && strstr(argv[1],"skyline.py")?(argc>2 && !strcmp(argv[2],"build")?"prepare-build":"prepare"):
         argc>1 && strstr(argv[1],"yuzu_client_deps.py")?"deps":"game";
     snprintf(path,sizeof path,"%s/calls.txt",root);
     FILE *f=fopen(path,"ab"); if(!f) return 91;
@@ -149,6 +149,11 @@ class YuzuLauncherTests(unittest.TestCase):
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn('ProxyProfile must be eden or yuzu', ' '.join(ran.stderr.split()))
         self.assertEqual(self.calls(), ['feature'])
+
+    def test_rebuild_game_switch_invokes_skyline_build(self):
+        ran = self.run_launcher('-CheckOnly', '-RebuildGame')
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(self.calls(), ['feature', 'prepare-build'])
 
     def test_launch_selects_profile_and_clears_native_settings(self):
         ran = self.run_launcher('-Server', 'room.example:5000', '-Nickname', 'TestGuest', '-ProxyProfile', 'YUZU')

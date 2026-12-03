@@ -35,6 +35,22 @@ static int menu_keys(UINT msg, WPARAM w, LPARAM l) {
     }
     if (msg != WM_KEYDOWN) return 0;
     int repeat = (l & (1 << 30)) != 0, key = 0;
+    if (w == 'V' && (GetKeyState(VK_CONTROL) & 0x8000) && !repeat && menu_is_open()) {
+        if (OpenClipboard(NULL)) {
+            HANDLE h = GetClipboardData(CF_UNICODETEXT);
+            const wchar_t *src = h ? (const wchar_t *)GlobalLock(h) : NULL;
+            if (src) {
+                for (int i = 0; src[i] && i < 256; i++) {
+                    wchar_t ch = src[i];
+                    if (ch == L'\r' || ch == L'\n') break;
+                    if (ch >= 32 && ch < 127) menu_char((unsigned)ch);
+                }
+                GlobalUnlock(h);
+            }
+            CloseClipboard();
+        }
+        return 1;
+    }
     switch (w) {
     case VK_ESCAPE: if (!repeat) key = MENU_KEY_ESC; break;
     case VK_UP: key = MENU_KEY_UP; break;

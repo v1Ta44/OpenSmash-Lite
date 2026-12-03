@@ -23,11 +23,15 @@ public sealed partial class ClassicSurface
             ["overlay"] = "The frame rate in the corner. F1 shows or hides it while playing.",
             ["volume"] = "The game's whole sound (display.ini volume, the same setting as the in-game menu's Volume row). 100 is full. It applies the next time you press Play.",
             ["name"] = "What other players see. Leave it empty and the game picks one.",
-            ["lobby"] = "Official lobby: your region's server, every match relayed. Private: only players with the same code. LAN: players on this network. Offline: no network.",
+            ["lobby"] = "Official lobby, Private (a code), Your own server, LAN, optional Yuzu room (Windows), or Offline.",
             ["code"] = "A word your friends type too. Capital letters count.",
             ["server"] = "host:port of a lobby you run, for example 192.168.1.20:39420.",
             ["direct"] = "On is faster. Off sends everything through the lobby, so your address stays private.",
             ["region"] = "Players on another region are not listed.",
+            ["yuzu_server"] = "Existing yuzu-compatible room server (host or host:port, default port 24872).",
+            ["yuzu_nickname"] = "4–20 ASCII letters, digits, spaces, dots, underscores or hyphens.",
+            ["yuzu_password"] = "Optional room password. Masked and never saved to disk.",
+            ["yuzu_profile"] = "Eden is the default (IPv4=1, UDP=3). Use Historical yuzu for older peers.",
             ["keyboard_player"] = "The keyboard adds to that player's controller.",
             ["background"] = "Off: controllers work only while the game's window is in front.",
             ["ui_language"] = "The launcher's and the game's menus. System language follows your computer's.",
@@ -101,13 +105,6 @@ public sealed partial class ClassicSurface
                 }
             }
 
-            if (tab < _settingsTabs.Length && _settingsTabs[tab].Name == "Advanced")   // rooms: RoomsArtwork.cs
-            {
-                _settingsMaxScroll = 0;
-                _settingsScroll = 0;
-                PaintAdvancedMultiplayer(g, x, cw, listTop);
-                return;
-            }
             if (tab < _settingsTabs.Length && string.Equals(_settingsTabs[tab].Name, "Storage", StringComparison.OrdinalIgnoreCase))
             {
                 _settingsMaxScroll = 0;

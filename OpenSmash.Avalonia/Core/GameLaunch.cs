@@ -61,8 +61,11 @@ public static partial class GameLaunch
         foreach (string arg in command.Arguments) info.ArgumentList.Add(arg);
         foreach (var entry in original.Environment) info.Environment[entry.Key] = entry.Value;
         foreach (string key in Commands.ClearedGameVariables) info.Environment.Remove(key);
+        if (command.Environment != null)
+            foreach (var entry in command.Environment) info.Environment[entry.Key] = entry.Value;
         info.Environment["OPENSMASH_GAME_LOG"] = log;
-        return new Child(Process.Start(info) ?? throw new IOException("The game process could not start."));
+        try { return new Child(Process.Start(info) ?? throw new IOException("The game process could not start.")); }
+        finally { info.Environment.Remove("SSBU_YUZU_PASSWORD"); }
     }
 
     sealed partial class Child : IDisposable

@@ -7,7 +7,7 @@ public sealed partial class MainWindow
     // restarted by the same helper an update uses, when the .NET SDK is installed.
     async Task RebuildAll()
     {
-        if(Surface.GameRunning||Surface.RoomGameRunning){Surface.Alert("CLOSE THE GAME","Close the game before building again.");return;}
+        if(Surface.GameRunning){Surface.Alert("CLOSE THE GAME","Close the game before building again.");return;}
         if(_updateBusy||Surface.OperationRunning||Surface.IsInstalling)return;
         var p=RequireProject();
         string script=p.PathIn("tools",p.Platform==DesktopPlatform.Windows?"rebuild-all.ps1":"build_game.py");

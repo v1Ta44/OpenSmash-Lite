@@ -49,6 +49,14 @@ namespace OpenSmash.Launcher
             ["region"] = OpenSmash.Core.ServerRegion.All.Select(r => r.Id).ToArray(),
         };
 
+        public static string[] LobbyValues(bool includeYuzu) => includeYuzu
+            ? new[] { "auto", "private", "custom", "lan", OpenSmash.Core.OnlineSettings.Yuzu, "offline" }
+            : Choices["lobby"];
+
+        public static string[] LobbyLabels(bool includeYuzu) => includeYuzu
+            ? new[] { "Official lobby (relay only, EU / NA East / SA)", "Private lobby (a code)", "Your own server", "This network (LAN)", "Yuzu room (Eden / yuzu)", "Offline" }
+            : new[] { "Official lobby (relay only, EU / NA East / SA)", "Private lobby (a code)", "Your own server", "This network (LAN)", "Offline" };
+
         // The server regions as the list shows them (OpenSmash.Core.ServerRegion: runtime/net.h's NET_REGION_TABLE).
         public static readonly string[] RegionLabels = OpenSmash.Core.ServerRegion.All.Select(r => r.Id switch { "eu" => "Europe", "na-east" => "North America East", "sa" => "South America", _ => r.Label }).ToArray();
 

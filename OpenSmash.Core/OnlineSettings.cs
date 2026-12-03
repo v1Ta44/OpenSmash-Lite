@@ -23,10 +23,14 @@ namespace OpenSmash.Core
     public static class OnlineSettings
     {
         public const string Official = "auto";
+        public const string Yuzu = "yuzu";
         public const string DirectDefault = "on";   // (online_direct.txt's default, runtime/net_relay.c)
 
         /// <summary>the lobby choices that play on an official server (relay only)</summary>
         public static bool OfficialServer(string lobby) => lobby == Official || lobby == "private";
+
+        /// <summary>the optional Windows yuzu-compatible room client</summary>
+        public static bool IsYuzu(string lobby) => lobby == Yuzu;
 
         /// <summary>a server of one's own as the game takes it: host:port</summary>
         public static bool ValidServer(string host) => Regex.IsMatch((host ?? "").Trim(), @"^[^\s:]+:\d{1,5}$");
@@ -35,11 +39,12 @@ namespace OpenSmash.Core
         /// own official server has no regions)</summary>
         public static bool Shown(string key, string lobby, bool regionOverride = false) => key switch
         {
-            "name" => lobby != "offline",
+            "name" => lobby != "offline" && lobby != Yuzu,
             "code" => lobby == "private" || lobby == "custom",
             "server" => lobby == "custom",
             "direct" => lobby == "custom" || lobby == "lan",
             "region" => OfficialServer(lobby) && !regionOverride,
+            "yuzu_server" or "yuzu_nickname" or "yuzu_password" or "yuzu_profile" => lobby == Yuzu,
             _ => true,
         };
 
@@ -74,7 +79,7 @@ namespace OpenSmash.Core
             Set(v, "lobby", lobby, changed);
             if (!changed.Contains("lobby")) changed.Add("lobby");
             foreach (var k in Normalize(v)) if (!changed.Contains(k)) changed.Add(k);
-            if (OfficialServer(before) && !OfficialServer(lobby) && lobby != "offline") Set(v, "direct", DirectDefault, changed);
+            if (OfficialServer(before) && !OfficialServer(lobby) && lobby != "offline" && lobby != Yuzu) Set(v, "direct", DirectDefault, changed);
             return changed;
         }
 

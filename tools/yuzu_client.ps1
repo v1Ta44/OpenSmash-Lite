@@ -7,7 +7,8 @@ param(
     [Security.SecureString]$Password,
     [switch]$NoPrompt,
     [switch]$Gui,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [switch]$RebuildGame
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -57,9 +58,12 @@ try {
         }
     }
     # CheckOnly validates the complete pre-launch path, including plugin preparation.
+    $env:PYTHONUNBUFFERED='1'
+    $env:PYTHONIOENCODING='utf-8'
     Push-Location $repoRoot
     try {
-        & $pythonExe (Join-Path $repoRoot 'tools\skyline.py') build --tree $repoRoot
+        $skylineCmd = if ($RebuildGame) { 'build' } else { 'prepare' }
+        & $pythonExe (Join-Path $repoRoot 'tools\skyline.py') $skylineCmd --tree $repoRoot
         if ($LASTEXITCODE -ne 0) { throw 'Plugin preparation failed.' }
     } finally { Pop-Location }
     if ($CheckOnly) { Write-Output ('yuzu client ready: ' + $Server + ' / ' + $Nickname + ' / UDP profile: ' + $ProxyProfile); exit 0 }

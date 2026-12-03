@@ -66,11 +66,15 @@ namespace OpenSmash.Launcher
             ["ui_language"] = "The launcher and external menu share this language. The game language is set separately.",
             ["volume"] = "The game's whole sound (display.ini volume, the same setting as the in-game menu's Volume row). 100 is full. It applies the next time you press Play.",
             ["name"] = "What other players see. Leave it empty and the game picks one.",
-            ["lobby"] = "Official lobby: your region's server, every match relayed. Private: only players with the same code. LAN: players on this network. Offline: no network.",
+            ["lobby"] = "Official lobby, Private (a code), Your own server, LAN, optional Yuzu room, or Offline.",
             ["region"] = "Players on another region are not listed.",   // (Europe, North America East or South America: OpenSmash.Core.OnlineSettings)
             ["code"] = "A word your friends type too. Capital letters count.",
             ["server"] = "host:port of a lobby you run, for example 192.168.1.20:39420.",
             ["direct"] = "Rooms on this network and private rooms only. On is faster and announces your room. The official lobbies never connect players directly.",
+            ["yuzu_server"] = "Existing yuzu-compatible room server (host or host:port, default port 24872).",
+            ["yuzu_nickname"] = "4–20 ASCII letters, digits, spaces, dots, underscores or hyphens.",
+            ["yuzu_password"] = "Optional room password. Masked and never saved to disk.",
+            ["yuzu_profile"] = "Eden is the default (IPv4=1, UDP=3). Use Historical yuzu for older peers.",
             ["keyboard_player"] = "The keyboard adds to that player's controller.",
             ["background"] = "Off: controllers work only while the game's window is in front.",
             ["remap"] = "Pick a connected controller, then press the button you want for each of the game's buttons. Saved for that model of controller, on any port.",
@@ -166,7 +170,6 @@ namespace OpenSmash.Launcher
                 case "nav:mods": GoView("mods"); return true;
                 case "nav:settings": GoView("settings"); return true;
                 case "nav:competitive": GoView("competitive"); return true;
-                case "nav:yuzu": OpenYuzuRoom(); return true;
                 case "nav:back": GoBack(); return true;
                 case "nav:play": if (!Busy) StartPlay(); return true;
                 case "nav:mode-prev": CycleLaunchMode(-1); return true;
@@ -537,7 +540,6 @@ namespace OpenSmash.Launcher
                 case "setup_modding": PaintSetupModding(g, W, H); break;
                 case "settings": PaintSettings(g, W, H); break;
                 case "competitive": PaintCompetitive(g, W, H); break;   // (LauncherForm.Competitive.cs: SSBU Arena's ranked)
-                case "yuzu": PaintYuzuRoom(g, W, H); break;
                 case "remap": PaintRemap(g, W, H); break;
                 default: PaintHome(g, W, H); break;
             }
@@ -1733,14 +1735,6 @@ namespace OpenSmash.Launcher
                     PopFade(g, st);
                     tx += tw + gap;
                 }
-            }
-
-            if (tab < _settingsTabs.Length && _settingsTabs[tab].Name == "Advanced")
-            {
-                _settingsMaxScroll = 0;
-                _settingsScroll = 0;
-                PaintAdvancedMultiplayer(g, x, cw, listTop);
-                return;
             }
 
             if (tab < _settingsTabs.Length && string.Equals(_settingsTabs[tab].Name, "Storage", StringComparison.OrdinalIgnoreCase))

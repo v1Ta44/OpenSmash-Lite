@@ -14,7 +14,7 @@ public sealed partial class MainWindow : Window
 {
     public ClassicSurface Surface { get; } = new();
     Project? _project;
-    CancellationTokenSource? _installerCancel;
+    CancellationTokenSource? _installerCancel, _playPrepCancel;
     StreamWriter? _installerInput;
     TaskCompletionSource<string>? _shaderPriority;
     bool _closeAfterInstall;
@@ -65,7 +65,7 @@ public sealed partial class MainWindow : Window
                 Position=new PixelPoint(screen.WorkingArea.X+(screen.WorkingArea.Width-w)/2,screen.WorkingArea.Y+(screen.WorkingArea.Height-h)/2);
             }
         };
-        Closed+=(_,_)=>{_closed=true;CommunityStop();Surface.CancelChangePrompt();_shaderCancel?.Cancel();};
+        Closed+=(_,_)=>{_closed=true;CommunityStop();Surface.CancelChangePrompt();_shaderCancel?.Cancel();_playPrepCancel?.Cancel();};
         if(enableBackgroundActions)Activated+=(_,_)=>{if(_opened)_=CheckExternalChanges();};
         string? root=null;int at=Array.IndexOf(args,"--project");if(at>=0&&at+1<args.Length)root=args[at+1];
         try
@@ -248,7 +248,6 @@ public sealed partial class MainWindow : Window
     }
     async Task Play()
     {
-        if(Surface.RoomGameRunning){Surface.Navigate("rooms");return;}   // rooms: the room session owns the game
         var p=RequireProject();if(!p.IsBuilt||Surface.GameRunning||Surface.IsInstalling||Surface.ModsRunning||Surface.OperationRunning)return;
         if(_playPreflight||_checkingChanges||Surface.HasPrompt)return;
         _playPreflight=true;
@@ -260,6 +259,7 @@ public sealed partial class MainWindow : Window
         finally{_playPreflight=false;}
         if(_closed)return;
         if(await CheckStaleGame(p))return;   // (v0.5.5: a game not rebuilt after an update said first; Play again starts it as it is)
+        bool yuzuMode=Surface.IsYuzuLobby;
         Surface.GameRunning=true;Surface.StartingGame=true;Surface.InvalidateVisual();
         try
         {
@@ -268,20 +268,52 @@ public sealed partial class MainWindow : Window
             Directory.CreateDirectory(p.PathIn("build"));
             await EnsureOnlineFiles();   // #394: OnlineFiles.cs
             string log=p.PathIn("build","opensmash-play.log");
-            // (v0.5.0: the account's lobby ticket for the official lobbies, renewed while the game runs; MainWindow.Account.cs)
-            var ticket=await AccountPassForGame(p.Root);
+            IReadOnlyDictionary<string,string>? gameEnv;
+            if(yuzuMode)
+            {
+                _playPrepCancel=new CancellationTokenSource();
+                try
+                {
+                    Surface.SetOperationLabel("CHECKING YUZU CLIENT");
+                    if(await YuzuRoomSettings.CheckGameExecutableAsync(p.GameExecutable,_playPrepCancel.Token) is string checkError)
+                        throw new InvalidOperationException(checkError);
+                    if(!YuzuRoomSettings.HasClientLibraries(p.Root))
+                    {
+                        Surface.SetOperationLabel("BUILDING YUZU LIBRARIES");
+                        int depsExit=await ProcessRunner.Run(new Command(p.Python,[p.PathIn("tools","yuzu_client_deps.py")],p.Root),
+                            _=>{},_playPrepCancel.Token,logPath:p.PathIn("build","logs","yuzu_deps.log"));
+                        if(depsExit!=0||!YuzuRoomSettings.HasClientLibraries(p.Root))
+                            throw new InvalidOperationException("Client libraries could not be built. See build\\logs\\yuzu_deps.log for details.");
+                    }
+                    gameEnv=Surface.CurrentYuzuSettings().BuildGameEnvironment(Surface.CurrentYuzuPassword,deferConnect:true,openPanel:true);
+                }
+                finally
+                {
+                    Surface.ClearYuzuPassword();
+                    _playPrepCancel.Dispose();
+                    _playPrepCancel=null;
+                    Surface.SetOperationLabel("STARTING THE GAME");
+                }
+            }
+            else
+            {
+                // (v0.5.0: the account's lobby ticket for the official lobbies, renewed while the game runs; MainWindow.Account.cs)
+                gameEnv=await AccountPassForGame(p.Root);
+            }
             PresenceStop();   // (the game's own Rich Presence takes over; MainWindow.Discord.cs)
             int exit;
             DateTime started=DateTime.UtcNow;
             try
             {
-                exit=await GameLaunch.Monitor(Commands.Play(p,true) with {Environment=ticket},log,()=>{Surface.StartingGame=false;AccountGameStarted();Hide();},
+                exit=await GameLaunch.Monitor(Commands.Play(p,true) with {Environment=gameEnv},log,()=>{Surface.StartingGame=false;if(!yuzuMode)AccountGameStarted();Hide();},
                     nativeLog:p.Platform==DesktopPlatform.MacOS?p.PathIn("build","play.log"):null);
             }
-            finally{AccountGameEnded(p.Root);}
+            finally{if(!yuzuMode)AccountGameEnded(p.Root);}
             // (v0.5.5: the report the game wrote, or one made from its exit code when it crashed without one; MainWindow.Account.cs)
             _=AccountCrashReport(p.Root,started,exit,p.Platform==DesktopPlatform.MacOS?p.PathIn("build","play.log"):log);
             RestoreAfterGame(exit,log,p.PathIn("build"));
+            if(yuzuMode&&exit==0&&YuzuRoomSettings.LogError(log) is string refusal)
+                Surface.ShowGameFailure(refusal,()=>Commands.OpenPath(p.PathIn("build")));
         }
         catch(Exception error)
         {
@@ -293,6 +325,7 @@ public sealed partial class MainWindow : Window
     void RestoreAfterGame(int exit,string log,string logsDirectory)
     {
         Surface.GameRunning=false;Surface.StartingGame=false;
+        Surface.ReloadSettingsFromDisk();
         if(exit!=0)
         {   // (v0.5.5) a game that could not use its game library, or wrote nothing: reported, its code in the message
             string line=ReportGameStart(_project?.Root,exit,log);

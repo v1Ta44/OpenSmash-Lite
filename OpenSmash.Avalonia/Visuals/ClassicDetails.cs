@@ -53,7 +53,7 @@ public sealed partial class ClassicSurface
     }
     void PaintDetails(Graphics g,int W,int H)
     {
-        if(_view=="settings")PaintSettings(g,W,H);else if(_view=="competitive")PaintCompetitive(g,W,H);else if(_view=="rooms")PaintRooms(g,W,H);else if(_view=="setup_modding")PaintSetupModding(g,W,H);else if(_view=="mods_browser")PaintMarketplace(g,W,H);else PaintMods(g,W,H);
+        if(_view=="settings")PaintSettings(g,W,H);else if(_view=="competitive")PaintCompetitive(g,W,H);else if(_view=="setup_modding")PaintSetupModding(g,W,H);else if(_view=="mods_browser")PaintMarketplace(g,W,H);else PaintMods(g,W,H);
     }
     GraphicsState PushReveal(Graphics g,int i,bool repeat=true)=>PushFade(g,ArtworkTheme.Ease(Clamp01(((float)(Now-_viewAt)-.2f-(repeat?i%6:i)*.07f)/.9f)),40*_s);
     void FitSettingEdit(Rectangle rect)
@@ -73,6 +73,12 @@ public sealed partial class ClassicSurface
     {
         CommitEdit();if(!_settingsLoaded)LoadSettings();
         string lobby=GetSetting("lobby"),code=GetSetting("code").Replace(" ",""),host=GetSetting("server").Trim();
+        if(OpenSmash.Core.OnlineSettings.IsYuzu(lobby))
+        {
+            if(!OpenSmash.Core.YuzuRoomSettings.Supported){Alert("YUZU ROOM","Yuzu room mode requires Windows.");return false;}
+            if(CurrentYuzuSettings().Validate(CurrentYuzuPassword,requireServer:false) is string yuzuError){Alert("CHECK YOUR YUZU ROOM",yuzuError);return false;}
+            try{WriteSettingsFiles();return true;}catch(Exception error){Alert("COULD NOT SAVE",error.Message);return false;}
+        }
         string missing=OpenSmash.Core.OnlineSettings.Missing(lobby,code,host);   // (OpenSmash.Core.OnlineSettings: a code, a host:port)
         if(missing=="code"){Alert("TYPE A LOBBY CODE","Type a lobby code: a word your friends type too.");return false;}
         if(missing=="server"){Alert("CHECK YOUR SERVER","Your own server is host:port, for example 192.168.1.20:39420.");return false;}
@@ -85,6 +91,7 @@ public sealed partial class ClassicSurface
         if(key=="theme_preset") { ApplyThemePreset(value); return; }
         if(key.StartsWith("theme_")) { ChangeThemeColor(key,value); return; }
         if(GameRunning) { Alert("CLOSE THE GAME","Close the game before changing its settings.");return; }
+        if(key=="yuzu_password") { _iniValues[key]=value;InvalidateVisual();return; }
         // (written at once and only on a choice here: closing after a game keeps the game's own language choice)
         if(key=="ui_language")
         {
@@ -95,7 +102,7 @@ public sealed partial class ClassicSurface
         {
             // (OpenSmash.Core.OnlineSettings: what the new choice does not use is reset, and written with it)
             _changedSettings.UnionWith(OpenSmash.Core.OnlineSettings.Choose(_iniValues,value));
-            if(_editingKey is "code" or "server"&&!OpenSmash.Core.OnlineSettings.Shown(_editingKey,value)){_editingKey=null;_settingEdit.IsVisible=false;}
+            if(_editingKey is "code" or "server" or "name" or "yuzu_server" or "yuzu_nickname" or "yuzu_password"&&!SettingVisible(_editingKey)){_editingKey=null;_settingEdit.IsVisible=false;}
             try { WriteSettingsFiles(); }catch(Exception error){Alert("COULD NOT SAVE",error.Message);}
             InvalidateVisual();return;
         }
@@ -113,8 +120,9 @@ public sealed partial class ClassicSurface
     }
     void CommitEdit()
     {
-        if(_editingKey==null)return;string key=_editingKey;_editingKey=null;_settingEdit.IsVisible=false;
-        ChangeSetting(key,(_settingEdit.Text??"").Trim());
+        if(_editingKey==null)return;string key=_editingKey;_editingKey=null;_settingEdit.IsVisible=false;_settingEdit.PasswordChar=default;
+        string raw=_settingEdit.Text??"";
+        ChangeSetting(key,key is "yuzu_password" or "yuzu_nickname"?raw:raw.Trim());
     }
     bool ActivateDetails(string id)
     {
@@ -138,7 +146,7 @@ public sealed partial class ClassicSurface
             {ChangeSetting(setting.Key,setting.Values[option]);_openDropdownKey=null;return true;}
             if(setting.Key=="pads"){ActionRequested?.Invoke("settings:pads");return true;}
             if(setting.Text&&_editRects.TryGetValue(setting.Key,out var rect))
-            {CommitEdit();_editingKey=setting.Key;_settingEdit.Text=_iniValues.GetValueOrDefault(setting.Key,"");FitSettingEdit(rect);_settingEdit.IsVisible=true;_settingEdit.Focus();_settingEdit.SelectAll();return true;}
+            {CommitEdit();_editingKey=setting.Key;_settingEdit.PasswordChar=setting.Secret?'\u2022':default;_settingEdit.MaxLength=setting.Key switch{"yuzu_nickname"=>20,"yuzu_server"=>255,"yuzu_password"=>128,_=>64};_settingEdit.Text=_iniValues.GetValueOrDefault(setting.Key,"");FitSettingEdit(rect);_settingEdit.IsVisible=true;_settingEdit.Focus();_settingEdit.SelectAll();return true;}
             if(!setting.Slider){_openDropdownKey=_openDropdownKey==setting.Key?null:setting.Key;_ddAt=Now;_ddFirst=-1;_dropdownHoverIndex=-1;}
             return true;
         }

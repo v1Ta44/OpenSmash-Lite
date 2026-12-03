@@ -4,6 +4,8 @@ public static class GameExitReport
 {
     public static string Describe(int exitCode, string logPath)
     {
+        if (YuzuRoomSettings.LogError(logPath) is string yuzuError)
+            return $"{yuzuError} Exit code: {exitCode} (0x{unchecked((uint)exitCode):X8}).";
         string reason = unchecked((uint)exitCode) switch
         {
             0xC0000005 => "Windows reported an access violation (invalid memory access).",

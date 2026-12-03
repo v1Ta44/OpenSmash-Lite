@@ -3,8 +3,9 @@
 game (docs/SKYLINE.md).
 
 Usage:
-  skyline.py sync  [--tree <dir>] [--jobs N]    the turned-on mods' plugins: recompiled, listed to load
-  skyline.py build [--tree <dir>] [--jobs N]    translate each mod plugin once; link the game only when it must
+  skyline.py sync     [--tree <dir>] [--jobs N]    the turned-on mods' plugins: recompiled, listed to load
+  skyline.py prepare  [--tree <dir>] [--jobs N]    sync and translate mod plugin DLLs without relinking or probing
+  skyline.py build    [--tree <dir>] [--jobs N]    translate each mod plugin once; link the game only when it must
   skyline.py status [--tree <dir>]              what is listed, and whether the game has it built in
   skyline.py probe [--tree <dir>]               start the game once for the plugins' select-screen entries; apply the mods again if they changed
   skyline.py uptodate [--tree <dir>]            exit 0 when the game needs no build (the installer skips it), else 1, saying why
@@ -1173,6 +1174,13 @@ def game_link_reason(tree, mods=True):
     return None
 
 
+def prepare(tree, jobs, log=print):
+    """Sync enabled mod plugins and translate mod plugin DLLs without relinking the game or probing."""
+    sync(tree, log, jobs)
+    cache_mod_plugins(tree, jobs, log)
+    return 0
+
+
 def build(tree, jobs, log=print, again=True):
     """Translate each turned-on mod plugin into its own file (Windows; on macOS and Linux it is linked
     into the program). Link the game only when a plugin it should have is missing, the runtime
@@ -1295,11 +1303,16 @@ def status(tree):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(line_buffering=True)
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     tree = os.path.abspath(arg("--tree", ROOT))
     if sys.argv[1] == "sync":
         sync(tree, jobs=int(arg("--jobs", str(default_jobs()))))
+    elif sys.argv[1] == "prepare":
+        sys.exit(prepare(tree, int(arg("--jobs", str(default_jobs())))))
     elif sys.argv[1] == "build":
         sys.exit(build(tree, int(arg("--jobs", str(default_jobs())))))
     elif sys.argv[1] == "status":

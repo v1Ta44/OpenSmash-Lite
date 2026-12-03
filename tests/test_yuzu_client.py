@@ -62,12 +62,13 @@ class Event(C.Structure):
     _fields_=[('type',C.c_int),('peer',C.c_void_p),('channel',C.c_uint8),('value',C.c_uint32),('packet',C.POINTER(Packet))]
 
 class RoomFixture:
-    def __init__(self,refusal=0):
+    def __init__(self,refusal=0,expected_name='OpenSmash',expected_password='test-password'):
         self.errors=[]; self.received=[]; self.lock=threading.Lock(); self.commands=queue.Queue()
         self.stop=threading.Event(); self.refusal=refusal; self.admitted=threading.Event(); self.peer=None
         self.net=network(); self.sessions=0; self.reference_present=True; self.auto_join=True
         self.delay_connect=0;self.pending=[]
         self.proxy_profile='eden';self.echo_game_udp=False
+        self.expected_name=expected_name;self.expected_password=expected_password
         self.enet=C.CDLL(str(ROOT/'build/yuzu/enet.dll'))
         signatures={
             'enet_initialize':([],C.c_int),
@@ -123,7 +124,7 @@ class RoomFixture:
     def handle(self,data):
         with self.lock: self.received.append(data)
         if data[0]==1:
-            expected=b'\x01'+text('OpenSmash')+struct.pack('>II',0xffffffff,1)+text('test-password')+text('')
+            expected=b'\x01'+text(self.expected_name)+struct.pack('>II',0xffffffff,1)+text(self.expected_password)+text('')
             assert data==expected, ('join bytes differ',data)
             self.sessions+=1
             if self.refusal: self.send_now(bytes((self.refusal,)));return
@@ -181,10 +182,11 @@ class RoomFixture:
 
 class Client:
     def __init__(self,exe,room,**extra):
-        env={**os.environ,'SSBU_NET_BACKEND':'yuzu','SSBU_YUZU_SERVER':f'127.0.0.1:{room.port}',
+        server=f'127.0.0.1:{room.port}' if room is not None else ''
+        env={**os.environ,'SSBU_NET_BACKEND':'yuzu','SSBU_YUZU_SERVER':server,
              'SSBU_NET_NAME':'OpenSmash','SSBU_YUZU_PASSWORD':'test-password','SSBU_YUZU_TOKEN':'',
              'SSBU_RB':'0','SSBU_YUZU_LIBDIR':str(ROOT/'build/yuzu'),'SSBU_YUZU_PROXY_PROFILE':'',**extra}
-        self.process=subprocess.Popen([str(exe)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
+        self.process=subprocess.Popen([str(exe)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env,cwd=env.get('CLIENT_CWD'))
         self.output=queue.Queue();self.errors=[]
         self.reader=threading.Thread(target=lambda:[self.output.put(line.rstrip()) for line in self.process.stdout],daemon=True);self.reader.start()
         self.err_reader=threading.Thread(target=lambda:[self.errors.append(line) for line in self.process.stderr],daemon=True);self.err_reader.start()
@@ -410,5 +412,72 @@ class RefusalTests(unittest.TestCase):
             try:self.assertIn('missing client libraries',client.command('status'))
             finally:client.close()
         self.assertEqual(room.sessions,0)
+
+@unittest.skipUnless(os.name=='nt','Windows client integration')
+class LiveSwitchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        YuzuClientTests.setUpClass();cls.exe=YuzuClientTests.exe
+    @classmethod
+    def tearDownClass(cls):YuzuClientTests.tearDownClass()
+    def test_deferred_connect_mid_game_switch_and_disconnect(self):
+        import json
+        room1=RoomFixture(expected_name='GuestOne',expected_password='pw1');self.addCleanup(room1.close)
+        room2=RoomFixture(expected_name='GuestTwo',expected_password='pw2');self.addCleanup(room2.close)
+        room1.echo_game_udp=True;room2.echo_game_udp=True
+        work_dir=tempfile.TemporaryDirectory();self.addCleanup(work_dir.cleanup)
+        work=work_dir.name
+        client=Client(self.exe,None,SSBU_YUZU_DEFER_CONNECT='1',SSBU_YUZU_SERVER='',SSBU_YUZU_PASSWORD='',CLIENT_CWD=work)
+        self.addCleanup(client.close)
+        self.assertEqual(client.command('init'),'result 153724')
+        self.assertEqual(client.command('ip'),'ip 0')
+        self.assertIn('not connected',client.command('status'))
+        self.assertEqual(room1.sessions,0)
+
+        # Invalid connect is refused cleanly without breaking idle state.
+        self.assertTrue(client.command('yuzu-connect bad:99999 GuestOne - eden').startswith('connect 0 '))
+        self.assertEqual(client.command('ip'),'ip 0')
+
+        # Connect after startup to room 1.
+        self.assertEqual(client.command(f'yuzu-connect 127.0.0.1:{room1.port} GuestOne pw1 eden'),'connect 1 ok')
+        client.wait_ip()
+        self.assertEqual(client.command('init'),'result 0')
+        client.command('scan');self.assertEqual(client.command('join'),'result 0')
+        self.assertEqual(client.command('state'),'state 5')
+        self.assertEqual(client.command('udpbind 5000'),'result 0')
+        self.assertEqual(client.command(f'udpsend {REFERENCE_IP} 5000 first-room'),'result 10')
+        t1=b'accepted:first-room'
+        until(lambda:client.command('udprecv')==f'recv {len(t1)} '+t1.hex())
+
+        saved=json.loads((Path(work)/'config/yuzu_client.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved,{'server':f'127.0.0.1:{room1.port}','nickname':'GuestOne','proxy_profile':'eden'})
+
+        # Invalid switch while connected preserves active room 1 session.
+        self.assertTrue(client.command('yuzu-connect bad:0 GuestOne - eden').startswith('connect 0 '))
+        self.assertEqual(client.command('ip'),f'ip {CLIENT_IP}')
+        self.assertEqual(client.command('state'),'state 5')
+
+        # Queue stale datagram before switching, then switch live to room 2.
+        room1.send(proxy(REFERENCE_IP,5000,CLIENT_IP,5000,room1.compress(b'stale-room1')))
+        self.assertEqual(client.command(f'yuzu-connect 127.0.0.1:{room2.port} GuestTwo pw2 yuzu'),'connect 1 ok')
+        until(lambda:room2.sessions>=1 and client.command('ip')==f'ip {CLIENT_IP}')
+        self.assertNotEqual(client.command('state'),'state 5')
+        self.assertEqual(client.command('udprecv'),'recv -1')
+
+        client.command('scan');self.assertEqual(client.command('join'),'result 0')
+        self.assertEqual(client.command('state'),'state 5')
+        room2.proxy_profile='yuzu'
+        self.assertEqual(client.command(f'udpsend {REFERENCE_IP} 5000 second-room'),'result 11')
+        t2=b'accepted:second-room'
+        until(lambda:client.command('udprecv')==f'recv {len(t2)} '+t2.hex())
+
+        saved2=json.loads((Path(work)/'config/yuzu_client.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved2,{'server':f'127.0.0.1:{room2.port}','nickname':'GuestTwo','proxy_profile':'yuzu'})
+
+        # Disconnect mid-game returns to idle without closing process.
+        self.assertEqual(client.command('yuzu-disconnect'),'disconnected')
+        until(lambda:client.command('ip')=='ip 0')
+        self.assertIn('not connected',client.command('status'))
+        self.assertNotEqual(client.command('state'),'state 5')
 
 if __name__=='__main__':unittest.main()

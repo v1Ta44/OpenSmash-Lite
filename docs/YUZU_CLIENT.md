@@ -4,18 +4,18 @@ This mode connects OpenSmash to an **existing** yuzu-compatible room server. It 
 
 The wire baseline is room protocol 1, as preserved in yuzu-era network/LDN sources at commit 48d6226115f849c465202692b6988e1efb7d2410 in the review's source mirror. Compatibility with a named client version must be confirmed by real matches. Automated tests currently exercise the real ENet and Zstd libraries and OpenSmash's guest network HLE against a loopback test double; they do not prove a complete Smash match with an emulator.
 
-## Launcher page (Windows)
+## Launcher integration (Windows)
 
-Open **Settings → Advanced → YUZU ROOM**. This optional connection page uses the launcher’s existing theme and returns to Settings with Back or Escape. Enter also opens it from the Advanced tab.
+Open **Settings → Online → Lobby** and choose **Yuzu room (Eden / yuzu)** alongside **Official lobby**, **Private lobby**, **Your own server**, **This network (LAN)**, and **Offline**.
 
-- Enter the existing room's server and nickname. Enter a password only when the room requires one; it is masked and is never saved or put in command arguments.
-- Select **Eden / compatible** (default) or **Historical yuzu** for an older peer.
-- **Save** stores only the server, nickname and compatibility choice in the same config/yuzu_client.json used by the script. **Check setup** prepares and validates the local setup without connecting or saving these edits.
-- **Connect & play** prepares dependencies/plugins and starts the current game build with its enabled mods. The page shows preparation, game startup, admission, rejection and retry state. Only a runtime admission message is displayed as connected.
-- Once admitted, use the game's **Local Wireless** menu to create or join a game. Close the game to edit the connection settings and reconnect. Duplicate starts are disabled while preparing or running.
-- **Connection log** and **Setup log** open the runtime and preparation logs. Tab moves between controls; Escape returns to the previous launcher page. Normal Play continues to use native networking.
+- Enter an existing room's **Room server** (`host` or `host:port`, default port 24872) and **Room nickname** (4–20 ASCII characters) either in **Settings → Online**, or leave **Room server** empty and enter/change it after launching the game. Enter **Room password** only when the room requires one; it is masked in both the launcher and the in-game menu and is never saved to disk or passed in command-line arguments.
+- Select **Compatibility**: **Eden / compatible** (default) or **Historical yuzu** for an older peer.
+- Server, nickname, and compatibility format are saved in `config/yuzu_client.json`, and `config/launcher.ini` remembers the selected backend (`net_backend = yuzu` vs native) without overwriting your native `config/online_server.txt`.
+- Return to the main menu and press **PLAY** as usual (or use `OpenSmash.exe --play` when no room password is needed). The launcher verifies `build/ssbu.exe` (`--yuzu-client-check`), builds `build/yuzu/enet.dll` and `libzstd.dll` via `tools/yuzu_client_deps.py` if missing, applies enabled mods/plugins through the standard Play pipeline (without triggering an unintended full-game rebuild), disables OpenSmash rollback and run-ahead (`SSBU_RB=0`, `SSBU_RUNAHEAD=0`), and launches `build/ssbu.exe` with `SSBU_YUZU_OPEN_PANEL=1` and `SSBU_YUZU_DEFER_CONNECT=1`.
+- **Post-launch connection panel & mid-game server switching**: When the game starts in Yuzu room mode, it opens directly onto the in-game **Settings → Online** connection panel (press `Esc` / `Home` / `-`+`+` later to reopen anytime, or jump from **Lobby → Connection panel**). You can type or press `Ctrl+V` to paste a server address or password, edit nickname/compatibility, click **Connect** to join after startup, click **Switch / Reconnect** to cleanly leave the current room (`YLDN_RESET`) and join another server without restarting the game, or click **Disconnect**. Connecting from the in-game panel also updates `config/yuzu_client.json` (never writing the password).
+- Once admitted, use the game's **Local Wireless** menu to **Create a Room** or **Rooms List**. Switching **Lobby** back to any native mode restores native networking cleanly.
 
-Both the updated launcher and tools/yuzu_client.ps1 are required. The runtime's lifecycle log messages enable live retry status; older client builds can still report admission and refusal. UI behavior tests use synthetic child processes and room messages; they do not constitute another real match test.
+If launching from `tools/yuzu_client.ps1` on the command line, it runs `tools/skyline.py prepare` by default so mod plugin DLLs are synced without triggering a full game rebuild or 65-second probe; pass `-RebuildGame` only when you explicitly want `tools/skyline.py build` to relink `build/ssbu.exe`.
 
 ## Build and start from the script (Windows)
 
