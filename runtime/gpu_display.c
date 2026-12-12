@@ -409,6 +409,28 @@ int net_match_now(void);     /* (host.c: a networked match set up or under way) 
  * frames), with SSBU_SPEED (its refresh per frame shown) and with run-ahead (SSBU_RUNAHEAD: a pass is a logic frame). */
 volatile int display_frame_rate_refused;   /* (hle_frame_rate.c: not this game's build or speed table: 60 stays) */
 int game_fight_on(void);     /* (hle_fight_test.c) */
+/* A movie (a Final Smash's, the menus') while frame_rate is above 60: the game's movie player is paced by its main loop's
+ * passes as at 60, so at 240 refreshes a second it decoded 8 pictures a second instead of 24 and the movie crawled (and
+ * ran too fast when a heavy stage made the PC miss refreshes): 2026-11-28 play.log, [movie] pace. So while the video
+ * decoder works (gpu_host1x.c calls display_movie_job at each decode job) the game runs at 60 a second, and goes back
+ * to frame_rate a second and a half after the last job. SSBU_MOVIE_AT_60=0: left at frame_rate. */
+static volatile long long movie_job_at;   /* (rt_now_ns of the last decode job; 0: none yet) */
+void display_movie_job(void) { movie_job_at = (long long)rt_now_ns(); }
+int display_movie_playing(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_MOVIE_AT_60"); on = !(e && *e == '0'); }
+    long long at = movie_job_at;
+    if (!on || !at) return 0;
+    long long since = (long long)rt_now_ns() - at;
+    static volatile int said;
+    int playing = since >= 0 && since < 1500000000ll;
+    if (playing != said) {
+        said = playing;
+        fprintf(stderr, playing ? "[movie] a movie plays: the game at its own 60 frames a second until it ends\n"
+                                : "[movie] the movie ended: frame_rate again\n");
+    }
+    return playing;
+}
 int display_refresh_mult(void) {
     load();
     int fps = display_frame_rate(), m = fps >= 240 ? 4 : fps >= 120 ? 2 : 1;
@@ -422,6 +444,7 @@ int display_refresh_mult(void) {
     static volatile int net_fight;   /* (a networked match seen: 60 until its fight is over, even if the match flag drops mid-fight) */
     if (net_match_now()) { net_fight = 1; return 1; }
     if (net_fight) { if (game_fight_on()) return 1; net_fight = 0; }
+    if (display_movie_playing()) return 1;   /* (a movie: at the game's own 60, display_movie_job) */
     return m;
 }
 Pacing display_pacing(void) { load(); return cfg.pacing; }
@@ -972,6 +995,36 @@ int display_pacing_vrr(void) { load(); return cfg.pacing == PACING_VRR && cfg.sp
  * is tear-free - mailbox. A card without mailbox gets FIFO there, as before, rather than immediate's tearing) */
 int display_present_odd_rate(void) { load(); return cfg.pacing == PACING_DISPLAY && cfg.speed == 1 && vblank_odd_rate != 0 && display_refresh_mult() == 1; }
 
+/* (#691) A Vulkan driver without mailbox - AMD's and Intel's on Windows: every such play.log of 0.5.x lists only immediate
+ * and FIFO - got immediate for clock and display pacing, which tears on a borderless or full-screen window: the window is
+ * then the screen's own, not composed by the desktop (a windowed one is composed and does not tear). Most of those
+ * players play borderless or full screen. FIFO is tear-free, and paces as mailbox does while the monitor refreshes clearly
+ * faster than the game hands frames over (144/165/240 Hz at frame_rate 60): a frame waits at most for the next refresh,
+ * and a late one cannot hold back the ones after it, the queue is empty again at the next refresh. At a monitor no
+ * faster than the game's frame rate (60 Hz at frame_rate 60) a frame late once would stay a refresh late from then on in
+ * FIFO's queue, more input delay for good: immediate stays there, as before. The configured frame_rate is compared, not
+ * the rate now, so an online match (60) does not make the swap chain again. SSBU_VK_TEARFREE=0: immediate as before;
+ * SSBU_VK_TEARFREE=2: FIFO at any monitor rate (a player who prefers no tearing to that refresh of delay). */
+static volatile LONG tf_hz;   /* (the window's monitor's rate in Hz, display_wait_tick's look; 0 unknown) */
+static int tearfree_fifo_wanted(int on, double speed, int vrr, int windowed, int hz, int frame_rate) {
+    if (!on || speed != 1 || vrr || windowed) return 0;
+    if (on == 2) return 1;   /* (SSBU_VK_TEARFREE=2: FIFO at any monitor rate, 60 Hz too - #691 on a 4K 60 Hz screen; a late frame then keeps a refresh of delay) */
+    if (hz <= 0 || frame_rate <= 0) return 0;
+    return hz * 100 >= frame_rate * 115;   /* (69 Hz and up for 60 frames a second) */
+}
+int display_fifo_tearfree(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_VK_TEARFREE"); on = e && *e == '0' ? 0 : e && *e == '2' ? 2 : 1; }
+    load();
+#ifdef _WIN32
+    return tearfree_fifo_wanted(on, cfg.speed, cfg.pacing == PACING_VRR, current_mode == MODE_WINDOWED, (int)tf_hz, display_frame_rate());
+#else
+    (void)tearfree_fifo_wanted;
+    return 0;   /* (Linux and macOS: their own window code; not measured there) */
+#endif
+}
+int display_fifo_tearfree_hz(void) { return (int)tf_hz; }
+
 void *gfx_display_output(void);   /* gpu_d3d11.c: the swap chain's output (IDXGIOutput, referenced), or NULL */
 
 /* The refresh rate of the window's monitor, in Hz (0 unknown). */
@@ -1146,6 +1199,8 @@ void display_wait_tick(void) {
         if (freq.QuadPart) { QueryPerformanceCounter(&base); ticks = 0; }
     }
     InterlockedExchange(&tick_mult, mult);
+    {   static int look;   /* (the monitor's rate for display_fifo_tearfree: about once a second) */
+        if (--look <= 0 && gfx_window_handle()) { look = 60 * mult; InterlockedExchange(&tf_hz, monitor_hz()); } }
     if (!freq.QuadPart) {
         QueryPerformanceFrequency(&freq);
         QueryPerformanceCounter(&base);
@@ -1328,6 +1383,30 @@ void display_wait_popup(const char *note) {
     PostMessageW(wp_hwnd, WP_SHOW, note != NULL, 0);
 #else
     (void)note;
+#endif
+}
+
+int display_clipboard_copy(const char *text) {
+#ifdef _WIN32
+    size_t n = strlen(text) + 1;   /* (ASCII: a room code) */
+    if (!game_window) return 0;    /* (EmptyClipboard with no window leaves no owner to set data) */
+    int open = 0;
+    for (int i = 0; i < 5 && !(open = OpenClipboard(game_window)); i++) Sleep(10);   /* (another program may hold it) */
+    if (!open) return 0;
+    HGLOBAL mem = EmptyClipboard() ? GlobalAlloc(GMEM_MOVEABLE, n) : NULL;
+    void *at = mem ? GlobalLock(mem) : NULL;
+    int done = 0;
+    if (at) {
+        memcpy(at, text, n);
+        GlobalUnlock(mem);
+        done = SetClipboardData(CF_TEXT, mem) != NULL;
+    }
+    if (mem && !done) GlobalFree(mem);
+    CloseClipboard();
+    return done;
+#else
+    (void)text;
+    return 0;
 #endif
 }
 

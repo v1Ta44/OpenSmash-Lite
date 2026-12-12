@@ -50,8 +50,22 @@ namespace OpenSmash.Launcher
         static readonly PrivateFontCollection Embedded = new();
         static readonly FontFamily? Anton = LoadEmbeddedFont("Anton-Regular.ttf");
         static readonly HashSet<string> Installed = new InstalledFontCollection().Families.Select(f => f.Name).ToHashSet();
-        static readonly string BodyFamily = Installed.Contains("Inter") ? "Inter" : "Segoe UI";
-        static readonly string MonoFamily = new[] { "JetBrains Mono", "Cascadia Mono", "Consolas" }.First(n => Installed.Contains(n) || n == "Consolas");
+        static readonly string BodyFamily = Usable("Inter") ? "Inter" : "Segoe UI";
+        static readonly string MonoFamily = new[] { "JetBrains Mono", "Cascadia Mono", "Consolas" }.First(n => Usable(n) || n == "Consolas");
+
+        // A family the font list names is not always one GDI+ can make a Font of: on some PCs "Cascadia Mono" is listed
+        // and new Font then throws "Font 'Cascadia Mono' cannot be found" (launcher reports B347BEA6, on the window and
+        // a background thread). So a family counts only when GDI+ opens it, regular and bold.
+        internal static bool Usable(string name)
+        {
+            if (!Installed.Contains(name)) return false;
+            try
+            {
+                using var family = new FontFamily(name);
+                return family.IsStyleAvailable(FontStyle.Regular) && family.IsStyleAvailable(FontStyle.Bold);
+            }
+            catch (ArgumentException) { return false; }
+        }
 
         static FontFamily? LoadEmbeddedFont(string resource)
         {
@@ -138,10 +152,11 @@ namespace OpenSmash.Launcher
         }
 
         // Paths are long; trim the middle so the drive and the file name both stay visible.
-        public static void DrawPath(Graphics g, string text, Font font, Color color, float x, float y, float w, float h)
+        public static void DrawPath(Graphics g, string text, Font font, Color color, float x, float y, float w, float h,
+            StringAlignment align = StringAlignment.Near)
         {
             if (string.IsNullOrEmpty(text)) return;
-            using var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisPath, FormatFlags = StringFormatFlags.NoWrap };
+            using var sf = new StringFormat { Alignment = align, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisPath, FormatFlags = StringFormatFlags.NoWrap };
             using var b = new SolidBrush(color);
             g.DrawString(text, font, b, new RectangleF(x, y, Math.Max(1, w), Math.Max(1, h)), sf);
         }

@@ -107,6 +107,11 @@ const char *net_official_lobby(void);
 int net_means_official_lobby(const char *host);
 void net_part_key(char *out, size_t n);   /* who may meet whom: build, lobby code, sim version, mods (net_relay.c) */
 int net_unreachable(void);           /* asked for, but the relay has not answered for a while: offline */
+/* The launcher's Host / Join, and what its notices need (net_relay.c). */
+int net_private_play(void);          /* 0 none, 1 Host, 2 Join (SSBU_PRIVATE_PLAY: host, or a room code) */
+int net_share_code(char out[12]);    /* a hosted room's code: 0 none yet, 1 for the internet, 2 for this network only */
+enum { NET_JOIN_TRYING, NET_JOIN_JOINED, NET_JOIN_UNREACHABLE, NET_JOIN_REFUSED };
+int net_join_state(char *why, size_t n);
 /* Rollback netplay on by default (kernel.c's kernel_rb_switch when SSBU_RB is not set): started with
  * --online, with a lobby or a private room to play in (SSBU_NET_HOST, SSBU_NET_RELAY, else
  * online_server.txt not "off"), and online_rollback.txt (the settings menu's Online > Rollback
@@ -138,6 +143,10 @@ void ldn_list_end(u32 seq);
 void net_send(u32 src_ip, u16 src_port, u32 dst_ip, u16 dst_port, const void *data, u32 len);
 /* (hle_net.c) A datagram for this player's sockets, from the relay, another player directly, or looped back. */
 void vsock_deliver(u32 src_ip, u16 src_port, u32 dst_ip, u16 dst_port, const void *data, u32 len);
+/* (hle_net.c) ms since the address ip last sent this player a datagram (vsock_deliver), 1e12: never */
+double net_heard_ago(u32 ip);
+/* (net_relay.c) ms since the relay last answered this game (its PONG), -1: not joined or another backend */
+double net_link_heard_ms(void);
 /* (hle_net.c) Whether this player is in a local wireless network now, the player at ip one of its
  * nodes: only then do that player's direct packets reach the game. */
 int ldn_in_network(u32 ip);

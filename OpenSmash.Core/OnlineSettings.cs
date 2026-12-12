@@ -11,7 +11,7 @@
 //   empty, Direct connections back to the game's default ("on");
 // - the server region is one of the official regions (Europe, North America East, South America): "auto" in server_region.txt (the
 //   game's default: the closest) is shown as the region it picks and written only when the player picks one.
-// Keys of the values: "lobby" (auto, private, custom, lan, offline), "code", "server", "direct" (on/off), "region".
+// Keys of the values: "lobby" (auto, private, custom, host, lan, offline), "code", "server", "direct" (on/off), "region".
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -33,20 +33,24 @@ namespace OpenSmash.Core
         public static bool IsYuzu(string lobby) => lobby == Yuzu;
 
         /// <summary>a server of one's own as the game takes it: host:port</summary>
-        public static bool ValidServer(string host) => Regex.IsMatch((host ?? "").Trim(), @"^[^\s:]+:\d{1,5}$");
+        public static bool ValidServer(string host) => IsRoomCode(host) || Regex.IsMatch((host ?? "").Trim(), @"^[^\s:]+:\d{1,5}$");
+        public static bool IsRoomCode(string text) => Regex.IsMatch((text ?? "").Trim(), @"^[0-7OILoil][0-9A-TV-Za-tv-z]{4}-?[0-9A-TV-Za-tv-z]{5}$");
 
         /// <summary>whether a row of the Online tab is shown for this lobby choice (regionOverride: an install that names its
         /// own official server has no regions)</summary>
         public static bool Shown(string key, string lobby, bool regionOverride = false) => key switch
         {
             "name" => lobby != "offline" && lobby != Yuzu,
-            "code" => lobby == "private" || lobby == "custom",
+            "code" => lobby == "private" || lobby == "custom" || lobby == "host",
             "server" => lobby == "custom",
-            "direct" => lobby == "custom" || lobby == "lan",
+            "direct" => OwnRoom(lobby),
             "region" => OfficialServer(lobby) && !regionOverride,
             "yuzu_server" or "yuzu_nickname" or "yuzu_password" or "yuzu_profile" => lobby == Yuzu,
             _ => true,
         };
+
+        /// <summary>the choices with no official server: direct connections apply</summary>
+        public static bool OwnRoom(string lobby) => lobby == "custom" || lobby == "lan" || lobby == "host";
 
         static bool Set(IDictionary<string, string> v, string key, string value, ICollection<string> changed)
         {
@@ -79,6 +83,7 @@ namespace OpenSmash.Core
             Set(v, "lobby", lobby, changed);
             if (!changed.Contains("lobby")) changed.Add("lobby");
             foreach (var k in Normalize(v)) if (!changed.Contains(k)) changed.Add(k);
+            if (lobby == "host" && before != "host") Set(v, "code", "", changed);
             if (OfficialServer(before) && !OfficialServer(lobby) && lobby != "offline" && lobby != Yuzu) Set(v, "direct", DirectDefault, changed);
             return changed;
         }

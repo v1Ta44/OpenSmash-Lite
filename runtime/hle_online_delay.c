@@ -11,6 +11,7 @@
  * delay and does not use this one. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "host.h"
 #include "config_folder.h"
@@ -154,6 +155,50 @@ static void online_match_over(void) {
     fprintf(stderr, "[net] online step: the match goes to the lobby's count of matches played (%d players, the game's own netcode)\n", n + 1);
 }
 
+/* (#686) The end of a match the game's own netcode played. In the game, the Online melee scene ends its step itself when
+ * the match is done: main+0x15696e0 (and main+0x15687f0, the scene's exit) call main+0x16ce7c0 (step, 1) - "kind 2, code
+ * 1" in the line below. Code 1 comes from the scene only: each of the step's own network checks (stations apart, the
+ * 31 s quiet check, a station gone) asks code 2. And "over" (kind 1) is asked by main+0x16d5e50 only when the penalty
+ * evaluator, main+0x16acd30, names a penalty kind (its first non-zero count of +0x1c..+0x3c: a player idle, ...): 0 in a
+ * clean match. So a clean match of the game's own netcode never gets "over": the scene's code 1 is its normal end, and
+ * the game goes on as after any match (its results, the next search: #686, results and rematch on screen; the players'
+ * logs, the next Quickplay match right after; a Battle Arena of three, code 1 on all three games at the same logic
+ * frame). OpenSmash took only kind 1 as the end of a match played (online_match_over), so those matches - Quickplay of
+ * 3-4, Battle Arenas and rooms of 3 or more, a 1v1 with rollback off - never went to the lobby's count, nor gave mastery
+ * points (2026-12-09: 15 of 15 in the players' logs). Now that end counts as over when rollback did not play this match,
+ * the step was at its match state (4), the stations are not apart, the others' games were heard in the last 5 s, and the
+ * end is the scene's (code 1). Where this game read the fight (hle_rb_core.c, rollback on in the game), its mastery goes
+ * with it. The game's own end is left as it is. SSBU_NET_GAME_OVER=0: not counted, as 0.5.8. */
+static int gn_rb_played;   /* (rollback played this match: its step left out at state 4; cleared at the next set-up) */
+static int gn_match;       /* (the step at its match state, the game's own netcode playing the match) */
+int online_gn_match_now(void) { return gn_match; }   /* (hle_rb_core.c: the fight's reading for mastery) */
+static int gn_over_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_NET_GAME_OVER"); on = !(e && *e == '0'); }
+    return on;
+}
+static void gn_match_end(u64 self, u8 state) {
+    int rb_online_match_now(void);
+    int rb_gn_fight_over(void);   /* (hle_rb_core.c: -1 not read, 1 decided or the time limit, 0 not decided) */
+    if (!gn_over_on()) return;
+    u16 code = ld16(self + 0x64);
+    const char *no = code != 1 ? NULL : gn_rb_played || rb_online_match_now() > 0 ? "rollback played it"
+                   : state != 4 ? "not at the step's match state" : ld8(self + 0x5F) & 1 ? "the stations apart" : NULL;
+    u32 ips[9];
+    int heard = code == 1 && !no ? net_recent_peers(ips, 8, 5000) : 0;
+    if (code == 1 && !no && heard <= 0) no = "no other game heard in the last 5 s";
+    if (code != 1) return;
+    if (no) {
+        fprintf(stderr, "[net] online step: the scene's end of the match (code 1) not counted as over: %s\n", no);
+        return;
+    }
+    int fight = rb_gn_fight_over();
+    fprintf(stderr, "[net] online step: the game's own netcode's match ended by its scene (code 1: the match done; %d other game%s heard, "
+                    "the fight %s): counted as over\n", heard, heard == 1 ? "" : "s",
+            fight < 0 ? "not read here" : fight ? "decided or timed out" : "read, not decided");
+    online_match_over();
+}
+
 /* The game's online penalty (the "unsporting behaviour or disconnected ... temporarily banned" message): a list of
  * records kept by its online manager, main+0x52c4c58 -> +8 -> +0xa8 (P below): 100 of {i64 network time, u8 kind} at
  * P+0xd30, newest first. main+0x1705170 (P, kind, replace) drops the expired ones, then writes the record over the
@@ -161,12 +206,75 @@ static void online_match_over(void) {
  * ban's end, main+0x1705d60, weighs the list's kinds by the game's parameters and adds the minutes to the newest
  * record's time; main+0x33470f0's popup kind 0x18 shows it. A record's kind is what main+0x16acd30 reads off the
  * match's penalty evaluator (main+0x52c3940 -> its object: +0x1c 1 idle, +0x20 2, +0x24 3, ... +0x3c 9; main+0x158db70
- * counts some of them each frame). Logged as they change (SSBU_NET_PENALTY_LOG=0: not). */
+ * counts some of them each frame). Logged as they change (SSBU_NET_PENALTY_LOG=0: not).
+ *
+ * OpenSmash turns that penalty off: nobody is ever banned, whatever happened - a disconnection, a match cut short, a
+ * player who left (#709, #686, #640). The ban came after matches finished normally too: a match's provisional kind 6
+ * record ("disconnected", below) was not always settled at its end - rollback's early "over" (#481's penalty_settle),
+ * a Quickplay of three on the game's own netcode cut short, two records of the same time (while an online match is
+ * set up or played the network clock is one fixed time on every PC, hle_env.c NET_FIXED_TIME, hle_rb_core.c
+ * rb_net_fixed_clock: every record has that time, so none ever expires in a session, and the sort can put a settled
+ * record before the kind 6 one). With that fixed clock a ban, once there, never ran out either: asked with the clock
+ * fixed (the next search), its end was 30-40 minutes past a "now" that never moved, until the game was closed (the
+ * list lives in memory only: empty at every start, none in the saves looked at). So:
+ *  - the ban check, main+0x1705be0 (the online manager's +0xa0: 1 banned; six callers, the online menus' - and the
+ *    only caller of the ban's end besides the ban message's popup), answers "not banned", and the ban's end, main+0x1705d60, is 0
+ *    (what an empty list gives); both wrapped below;
+ *  - the list is kept empty: each record is dropped as soon as it is seen (the menus every 30 frames, each call of
+ *    the Online step, each ban check), with a line in the log.
+ * SSBU_NET_PENALTY=game: the game's own penalty, as before (with #481's settling of a rollback match's record).
+ * SSBU_NET_PENALTY_TEST=<n>[,<frames>[,<kind>]] (tests): n records of that kind (default 6, a match left "disconnected")
+ * added once, <frames> (1800) menu frames on, then the game's own check and OpenSmash's are asked and logged
+ * (online_penalty_test, the menus of an online start). 2026-12-03, 90 records of kind 2: SSBU_NET_PENALTY=game BANNED
+ * for 12500 minutes; by default "not banned", the ban's end 0, the list emptied. */
 #define PENALTY_MGR 0x71052C4C58ull
 #define PENALTY_EVAL 0x71052C3940ull
+#define PENALTY_LIST 0xd30ull   /* (P+: 100 records of 16 bytes, {i64 time, u8 kind}) */
+#define PENALTY_RECORDS 100
+static u64 penalty_mgr(void) {   /* (the online manager's object: +0xa0 the penalty's, +0xa8 P) */
+    u64 g = ld64(PENALTY_MGR);
+    return g ? ld64(g + 8) : 0;
+}
 static u64 penalty_obj(void) {
-    u64 g = ld64(PENALTY_MGR), x = g ? ld64(g + 8) : 0;
+    u64 x = penalty_mgr();
     return x ? ld64(x + 0xa8) : 0;
+}
+static int penalty_log_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_NET_PENALTY_LOG"); on = !(e && *e == '0'); }
+    return on;
+}
+/* 1: the game's own penalty (SSBU_NET_PENALTY=game); 0: off, the default */
+static int penalty_game(void) {
+    static int game = -1;
+    if (game < 0) {
+        const char *e = getenv("SSBU_NET_PENALTY");
+        game = e && !strcmp(e, "game");
+        fprintf(stderr, game ? "[net] penalty: the game's own online penalty and its temporary bans (SSBU_NET_PENALTY=game)\n"
+                             : "[net] penalty: the game's online ban is off: no player is ever banned, its records are dropped "
+                               "(SSBU_NET_PENALTY=game: the game's own)\n");
+    }
+    return game;
+}
+/* (the ban off) the list emptied: the records dropped as the game drops an expired one (time 0, kind 0). The number
+ * there was. */
+static int penalty_clear(u64 p, const char *where) {
+    int n = 0, by[16] = {0};
+    for (int i = 0; i < PENALTY_RECORDS; i++) {
+        u64 r = p + PENALTY_LIST + 16ull * i;
+        u64 rt = ld64(r);
+        u8 rk = ld8(r + 8);
+        if (!rt && !rk) continue;
+        if (rt && rk) { n++; by[rk & 15]++; }
+        st64(r, 0); st8(r + 8, 0);
+    }
+    if (n && penalty_log_on()) {
+        char s[160]; size_t m = 0;
+        s[0] = 0;
+        for (int i = 1; i < 16 && m < sizeof s; i++) if (by[i]) m += (size_t)snprintf(s + m, sizeof s - m, " kind %d x%d", i, by[i]);
+        fprintf(stderr, "[net] penalty: %d record%s dropped (%s):%s - the online ban is off, no ban\n", n, n == 1 ? "" : "s", where, s);
+    }
+    return n;
 }
 static int penalty_session_state(void) {   /* (the online session's state; 2 while the game is in its gathering) */
     u64 g = ld64(PENALTY_MGR), x = g ? ld64(g + 8) : 0, ss = x ? ld64(x + 0x88) : 0;
@@ -174,8 +282,7 @@ static int penalty_session_state(void) {   /* (the online session's state; 2 whi
 }
 static u64 penalty_match_k6;   /* (the time of the kind 6 record this online session added: penalty_settle replaces only it) */
 void online_penalty_watch(const char *where) {
-    static int on = -1;
-    if (on < 0) { const char *e = getenv("SSBU_NET_PENALTY_LOG"); on = !(e && *e == '0'); }
+    int on = penalty_log_on();
     int st = penalty_session_state();
     {   /* (the session state the match's end checks before it settles the record: main+0x16acbe0 needs 2) */
         static int st_was = -1;
@@ -184,6 +291,7 @@ void online_penalty_watch(const char *where) {
     }
     u64 p = penalty_obj();
     if (!p) return;
+    if (!penalty_game()) { penalty_clear(p, where); return; }   /* (the ban off: no record kept) */
     static u64 last_p, t0_was;
     static u8 k0_was;
     static long calls;
@@ -224,7 +332,8 @@ void online_penalty_watch(const char *where) {
  * it, when "over" is asked - only the kind 6 record this session added, still the newest (no other one written over),
  * and not on a game cut off from the others in the fight (hle_rb_core.c net_all_gone: its record stays, as the game
  * keeps it for the one who dropped). The results flow's own settling, if it still runs, writes the same.
- * SSBU_RB_PENALTY_SETTLE=0: not (as before). */
+ * SSBU_RB_PENALTY_SETTLE=0: not (as before). Only with the game's own penalty (SSBU_NET_PENALTY=game): with the ban
+ * off (the default) the match's end only empties the list, as the watch does. */
 #define PENALTY_ADD  0x7101705170ull   /* (P, kind, replace the newest) */
 #define PENALTY_KIND 0x71016acd30ull   /* (): the evaluator's kind, 0 a clean match */
 static void penalty_settle(Cpu *c) {
@@ -233,7 +342,7 @@ static void penalty_settle(Cpu *c) {
     online_penalty_watch("the match's end");
     u64 p = penalty_obj(), k6 = penalty_match_k6;
     penalty_match_k6 = 0;
-    if (!on || !p) return;
+    if (!on || !p || !penalty_game()) return;
     int rb_online_self_cut(void);
     u64 e = ld64(PENALTY_EVAL), o = e ? ld64(e) : 0;
     u64 t0 = ld64(p + 0xd30);
@@ -257,6 +366,90 @@ static void penalty_settle(Cpu *c) {
             kind, kind ? "" : " (clean: the provisional record dropped)", st);
     online_penalty_watch("settled");
 }
+
+/* The ban check: the online manager's penalty (+0xa0) -> 1 banned now. With the ban off, "no" - and the list emptied,
+ * for a player whose records came while nothing watched them (the game's own netcode, rollback off). */
+/* signature: 16 words, sha256 48d077dac9b83857 */
+HLE_WRAP(7101705be0) {
+    if (penalty_game()) {
+        f_7101705be0_orig(c);
+        static u64 was = 2;
+        if ((c->x[0] & 1) != was && penalty_log_on())
+            fprintf(stderr, "[net] penalty: the game's ban check says %s (SSBU_NET_PENALTY=game)\n", c->x[0] & 1 ? "BANNED" : "not banned");
+        was = c->x[0] & 1;
+        return;
+    }
+    u64 p = ld64(c->x[0] + 8);
+    if (p) penalty_clear(p, "the game's ban check");
+    static long asked;
+    if (++asked <= 3 && penalty_log_on())
+        fprintf(stderr, "[net] penalty: the game asked whether this player is banned: no (the online ban is off; %ld so far)\n", asked);
+    c->x[0] = 0;
+}
+/* The ban's end (network time; the popup's minutes are it minus now): 0, as for an empty list, with the ban off. */
+/* signature: 16 words, sha256 bceb56e125fe8cf1 */
+HLE_WRAP(7101705d60) {
+    if (penalty_game()) { f_7101705d60_orig(c); return; }
+    c->x[0] = 0;
+}
+
+/* SSBU_NET_PENALTY_TEST=<n> (tests, the menus of an online start: hle_rb_core.c's frame end): once the online manager
+ * is there, n kind 6 records added with the game's own call (main+0x1705170, as a match's start adds its provisional
+ * one), the game's own ban check and ban's end asked (its originals: what the game would do), then the check as every
+ * caller reaches it (the wrap above) and the list counted again. Logged as "[net] penalty test: ...". */
+void online_penalty_test(Cpu *c) {
+    static int n = -1;
+    static long wait, frames;
+    static u32 kind = 6;
+    if (n < 0) {
+        const char *e = getenv("SSBU_NET_PENALTY_TEST"), *k = e ? strchr(e, ',') : NULL, *k2 = k ? strchr(k + 1, ',') : NULL;
+        n = e && *e ? atoi(e) : 0;
+        if (n > PENALTY_RECORDS) n = PENALTY_RECORDS;
+        wait = k ? atol(k + 1) : 1800;   /* (,<frames>: that many menu frames after the manager is there - the game's online
+                                          * parameters, which weigh the records, are read some seconds after the start) */
+        if (k2 && atoi(k2 + 1) >= 1 && atoi(k2 + 1) <= 9) kind = (u32)atoi(k2 + 1);   /* (,<kind>: 1-9, default 6) */
+    }
+    if (n <= 0) return;
+    u64 x = penalty_mgr(), p = penalty_obj();
+    if (!x || !p || ++frames < wait) return;
+    int want = n;
+    n = 0;   /* (once) */
+    Cpu keep = *c;
+    int added = 0;
+    for (int i = 0; i < want; i++) {
+        c->x[0] = p; c->x[1] = kind; c->x[2] = 0;
+        rt_call(c, PENALTY_ADD);
+        added += (int)(c->x[0] & 1);
+        *c = keep;
+    }
+    int in_list = 0;
+    for (int i = 0; i < PENALTY_RECORDS; i++) in_list += ld64(p + PENALTY_LIST + 16ull * i) && ld8(p + PENALTY_LIST + 8 + 16ull * i);
+    u64 t0 = ld64(p + PENALTY_LIST);
+    c->x[0] = x + 0xa0;
+    f_7101705be0_orig(c);
+    u32 game_banned = (u32)(c->x[0] & 1);
+    *c = keep;
+    c->x[0] = x + 0xa0;
+    f_7101705d60_orig(c);
+    i64 game_end = (i64)c->x[0];
+    *c = keep;
+    fprintf(stderr, "[net] penalty test: %d kind %u records added (%d said done), %d in the list; the game's own check (its code, with the ban's end of this mode): %s, ban's end %lld "
+                    "(%lld minutes after the newest record, at %llu)\n", want, kind, added, in_list, game_banned ? "BANNED" : "not banned",
+            (long long)game_end, t0 ? ((long long)game_end - (long long)t0) / 60 : 0, (unsigned long long)t0);
+    c->x[0] = x + 0xa0;
+    rt_call(c, 0x7101705be0ull);   /* (as the game's callers reach it) */
+    u32 banned = (u32)(c->x[0] & 1);
+    *c = keep;
+    c->x[0] = x + 0xa0;
+    rt_call(c, 0x7101705d60ull);
+    i64 end = (i64)c->x[0];
+    *c = keep;
+    in_list = 0;
+    for (int i = 0; i < PENALTY_RECORDS; i++) in_list += ld64(p + PENALTY_LIST + 16ull * i) && ld8(p + PENALTY_LIST + 8 + 16ull * i);
+    fprintf(stderr, "[net] penalty test: OpenSmash's check (%s): %s, ban's end %lld, %d records left in the list\n",
+            penalty_game() ? "SSBU_NET_PENALTY=game" : "the ban off", banned ? "BANNED" : "not banned", (long long)end, in_list);
+}
+
 static void penalty_eval_log(const char *where) {
     u64 e = ld64(PENALTY_EVAL), o = e ? ld64(e) : 0;
     if (!o) return;
@@ -291,6 +484,11 @@ HLE_WRAP(71016d7730) {
     }
     online_pads_local(self, 0);
     online_penalty_watch("online step");
+    {   /* (#686: which netcode plays this match - gn_match_end, below) */
+        int rb_online_match_now(void);
+        if (state < 4) gn_rb_played = 0;
+        gn_match = state == 4 && !gn_rb_played && rb_online_match_now() <= 0;
+    }
     {   /* (rollback's Online match: the step's own ends of the match. Its end asked is +0x63 - 1 over, main+0x16d5e50 when
          * main+0x16acd30 says so; 2 cut short, main+0x16ce7c0 - counted down at +0x66 to state 6, the step moving on to
          * state 5 at once. Those come from the game's own netcode, each game on its own and at its own logic frame, not
@@ -372,6 +570,7 @@ HLE_WRAP(71016d7730) {
             }
         } else if (!keep && rb_online_match_now() > 0 && ld8(self + 0x62) == 4) {
             played = 1; played_self = self; since = 0; late_moved = 0;
+            gn_rb_played = 1; gn_match = 0;
             if (asked) {
                 if (++undone <= 5 || undone % 600 == 0)
                     fprintf(stderr, "[net] rollback's Online match: the game's own end of the match taken back (kind %u: %s, code %u%s; logic frame %u; %ld so far)\n",
@@ -432,6 +631,7 @@ HLE_WRAP(71016d7730) {
                              "relay role %u, heard %u, quiet check %u/%u, last heard %llu, stations apart %u)\n",
                              end, end == 1 ? "over" : end == 2 ? "cut short" : "?", ld16(self + 0x64), ld16(self + 0x66), state, ld32(0x71052c5184ull),
                              ld8(self), ld16(self + 2), ld8(self + 0x3E), ld8(self + 0x3F), (unsigned long long)ld64(self + 0x98), ld8(self + 0x5F));
+            if (end == 2) gn_match_end(self, state);   /* (#686: the scene's end of a match the game's own netcode played) */
         }
         static long heard_log;
         if (verbose && ++heard_log % 600 == 0)

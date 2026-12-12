@@ -171,9 +171,7 @@ namespace OpenSmash.Launcher
                 case "nav:settings": GoView("settings"); return true;
                 case "nav:competitive": GoView("competitive"); return true;
                 case "nav:back": GoBack(); return true;
-                case "nav:play": if (!Busy) StartPlay(); return true;
-                case "nav:mode-prev": CycleLaunchMode(-1); return true;
-                case "nav:mode-next": CycleLaunchMode(1); return true;
+                case "nav:play": OpenPlayPage(); return true;
                 case "min": WindowState = FormWindowState.Minimized; return true;
             }
             return false;
@@ -540,6 +538,7 @@ namespace OpenSmash.Launcher
                 case "setup_modding": PaintSetupModding(g, W, H); break;
                 case "settings": PaintSettings(g, W, H); break;
                 case "competitive": PaintCompetitive(g, W, H); break;   // (LauncherForm.Competitive.cs: SSBU Arena's ranked)
+                case "play": PaintPlayPage(g, W, H); break;
                 case "remap": PaintRemap(g, W, H); break;
                 default: PaintHome(g, W, H); break;
             }
@@ -556,6 +555,7 @@ namespace OpenSmash.Launcher
             if (_rebuildPrompt) PaintRebuildPrompt(g, W, H);
             if (_sharePrompt) PaintSharePrompt(g, W, H);
             if (_checkModsPrompt) PaintCheckModsPrompt(g, W, H);
+            if (_noticePrompt) PaintNoticePrompt(g, W, H);   // (LauncherForm.Notices.cs)
         }
 
         // ---------------------------------------------------------------------------
@@ -604,25 +604,18 @@ namespace OpenSmash.Launcher
                 g.DrawLine(pen, nx - a, cy, nx + a, cy);
             AddHit("min", nx - 17 * s, cy - 17 * s, 34 * s, 34 * s);
 
-            // Call to action, with arrows for Play (mods) and Vanilla
+            // Call to action: the PLAY page
             var cf = FB(13 * s, true);
             float csp = 13 * s * 0.12f;
-            float labelW = Math.Max(Theme.TextWidth(g, "PLAY", cf, csp), Theme.TextWidth(g, "VANILLA", cf, csp));
-            float cw = labelW + 44 * s, chh = 38 * s, gap = 6 * s, aw = chh;
+            float cw = Theme.TextWidth(g, "PLAY", cf, csp) + 60 * s, chh = 38 * s;
             float ctaX = nx - 30 * s - cw;
-            float prevX = ctaX - gap - aw, nextX = ctaX + cw + gap;
-            string playLabel = _launchMode == "vanilla" ? "VANILLA" : "PLAY";
             bool playEnabled = _built && !Busy;
-            Theme.ButtonAnimated(g, "<", prevX, cy - chh / 2, aw, chh, s, primary: false, Hov("nav:mode-prev", _hover == "nav:mode-prev"), _built, 16 * s, _alpha, press: Press("nav:mode-prev"));
-            Theme.ButtonAnimated(g, playLabel, ctaX, cy - chh / 2, cw, chh, s, primary: true, Hov("nav:play", playEnabled && _hover == "nav:play"), playEnabled, 13 * s, _alpha, press: Press("nav:play"));
-            Theme.ButtonAnimated(g, ">", nextX, cy - chh / 2, aw, chh, s, primary: false, Hov("nav:mode-next", _hover == "nav:mode-next"), _built, 16 * s, _alpha, press: Press("nav:mode-next"));
-            AddHit("nav:mode-prev", prevX, cy - chh / 2, aw, chh);
+            Theme.ButtonAnimated(g, "PLAY", ctaX, cy - chh / 2, cw, chh, s, primary: true, Hov("nav:play", playEnabled && _hover == "nav:play"), playEnabled, 13 * s, _alpha, press: Press("nav:play"));
             if (playEnabled) AddHit("nav:play", ctaX, cy - chh / 2, cw, chh);
-            AddHit("nav:mode-next", nextX, cy - chh / 2, aw, chh);
 
             // Section links with the red skewed underline
-            string active = _view == "home" ? "nav:home" : _view == "settings" || _view == "yuzu" || _view == "remap" ? "nav:settings" : _view == "competitive" ? "nav:competitive" : "nav:mods";
-            float lx = prevX - 8 * s;
+            string active = _view == "play" ? "" : _view == "home" ? "nav:home" : _view == "settings" || _view == "yuzu" || _view == "remap" ? "nav:settings" : _view == "competitive" ? "nav:competitive" : "nav:mods";
+            float lx = ctaX - 8 * s;
             // (right to left: SETTINGS, COMPETITIVE - SSBU Arena's ranked, LauncherForm.Competitive.cs - MODS, HOME)
             var links = CompetitiveOn
                 ? new[] { ("nav:settings", "SETTINGS"), ("nav:competitive", "COMPETITIVE"), ("nav:mods", "MODS"), ("nav:home", "HOME") }
@@ -715,6 +708,7 @@ namespace OpenSmash.Launcher
             string hint = _view switch
             {
                 "home" => "\u2190 \u2192  SELECT     ENTER  CONFIRM",
+                "play" => "\u2190 \u2192  SELECT     ENTER  CONFIRM     ESC  BACK",
                 "mods" => "\u2191 \u2193  SELECT     DEL  REMOVE     ESC  BACK",
                 "settings" => "\u2190 \u2192  TABS     ENTER  CHANGE     ESC  BACK",
                 "yuzu" => "TAB  NEXT FIELD     ENTER  CONNECT     ESC  BACK",
@@ -895,34 +889,22 @@ namespace OpenSmash.Launcher
                 PopFade(g, st);
             }
 
-            // .cta-row: < PLAY > (same mode as the header), MODS, SETTINGS, QUIT
+            // .cta-row: PLAY (the PLAY page), MODS, SETTINGS, QUIT
             {
                 var st = PushFade(g, Up(t, 1.05f), 24 * s);
-                float bx = left, by = 494 * s, bh = 52 * s, aw = bh, ag = 8 * s;
-                float[] widths = { 190, 130, 160, 105 };
-                string playLabel = _launchMode == "vanilla" ? "VANILLA" : "PLAY";
+                float bx = left, by = 494 * s, bh = 52 * s;
+                float[] widths = { 220, 140, 170, 115 };
                 bool playEnabled = _built && !Busy;
-                Theme.ButtonAnimated(g, "<", bx, by, aw, bh, s, primary: false, Hov("nav:mode-prev", _hover == "nav:mode-prev"), _built, 18 * s, _alpha, press: Press("nav:mode-prev"));
-                AddHit("nav:mode-prev", bx, by, aw, bh);
-                bx += aw + ag;
                 for (int i = 0; i < _menuItems.Length; i++)
                 {
                     string id = $"menu:{i}";
                     float bw = widths[i] * s;
                     bool enabled = i == 0 ? playEnabled : true;
                     float hv = Hov(id, enabled && (_hover == id || (_keys && _sel == i)));
-                    Theme.ButtonAnimated(g, i == 0 ? playLabel : _menuItems[i], bx, by, bw, bh, s, primary: i == 0, hv, enabled, 15 * s, _alpha,
+                    Theme.ButtonAnimated(g, _menuItems[i], bx, by, bw, bh, s, primary: i == 0, hv, enabled, 15 * s, _alpha,
                         i == 0 ? DrawArrow : null, press: Press(id));
                     if (enabled) AddHit(id, bx, by, bw, bh);
-                    bx += bw;
-                    if (i == 0)
-                    {
-                        bx += ag;
-                        Theme.ButtonAnimated(g, ">", bx, by, aw, bh, s, primary: false, Hov("nav:mode-next", _hover == "nav:mode-next"), _built, 18 * s, _alpha, press: Press("nav:mode-next"));
-                        AddHit("nav:mode-next", bx, by, aw, bh);
-                        bx += aw;
-                    }
-                    bx += 14 * s;
+                    bx += bw + 14 * s;
                 }
                 PopFade(g, st);
             }
@@ -1086,7 +1068,7 @@ namespace OpenSmash.Launcher
         }
 
         void PaintCard(Graphics g, string id, float x, float y, float w, float h, int reveal, bool keyHot,
-            string badge, Color badgeBg, Color badgeFg, string title, string desc)
+            string badge, Color badgeBg, Color badgeFg, string title, string desc, bool wrap = false, string? number = null)
         {
             float s = _s;
             var st = PushReveal(g, reveal);
@@ -1119,12 +1101,21 @@ namespace OpenSmash.Launcher
             using (var pen = new Pen(A(Theme.Dim), Math.Max(1, 1.5f * s))) g.DrawLine(pen, x + w - cut, y, x + w, y + cut);
 
             float pad = 24 * s;
+            if (number != null)
+            {   // a tall card (the PLAY page's): its number big and faint at the top right, the title big at the bottom
+                // with the description under it and the arrow at the bottom right
+                PaintTallCard(g, x, y, w, h, e, live, badge, badgeBg, badgeFg, title, desc, number);
+                if (live) AddHit(id, x, y, w, h);
+                PopFade(g, st);
+                return;
+            }
             Badge(g, badge, x + pad, y + 20 * s, badgeBg, badgeFg, badgeBg == Color.Empty);
             float titlePx = 30 * s;
             float maxTitleW = w - pad - 44 * s;
             while (titlePx > 18 * s && Theme.TextWidth(g, title, FD(titlePx), 0.3f * s) > maxTitleW) titlePx -= 1 * s;
             Theme.Label(g, title, FD(titlePx), A(Theme.Text), x + pad, y + 52 * s, 26 * s, 0.3f * s);
-            Theme.DrawText(g, desc, FB(14 * s), A(Theme.Muted), x + pad, y + 88 * s, w - pad * 2 - 40 * s, 20 * s);
+            if (wrap) Theme.DrawWrapped(g, desc, FB(14 * s), A(Theme.Muted), x + pad, y + 88 * s, w - pad * 2 - 40 * s, 42 * s);   // (a narrow card: two lines)
+            else Theme.DrawText(g, desc, FB(14 * s), A(Theme.Muted), x + pad, y + 88 * s, w - pad * 2 - 40 * s, 20 * s);
             if (live)
             {
                 float ax = x + w - 44 * s + 6 * s * e;
@@ -1132,6 +1123,33 @@ namespace OpenSmash.Launcher
                 AddHit(id, x, y, w, h);
             }
             PopFade(g, st);
+        }
+
+        void PaintTallCard(Graphics g, float x, float y, float w, float h, float e, bool live,
+            string badge, Color badgeBg, Color badgeFg, string title, string desc, string number)
+        {
+            float s = _s, pad = 26 * s, cut = 22 * s;
+            Badge(g, badge, x + pad, y + 24 * s, badgeBg, badgeFg, badgeBg == Color.Empty);
+            // the number: as the section's "01 / PLAY", faint, brighter on hover
+            Theme.Label(g, number, FD(84 * s), A(Theme.Mix(White(18), Theme.Fade(Theme.Accent, 0.35f), e)), x + pad, y + 26 * s, 64 * s, 0.5f * s,
+                StringAlignment.Far, w - pad - cut - 10 * s);
+            // a short red rule, then the title as big as fits, then the description (two lines)
+            float tw = w - pad * 2 - 36 * s;
+            float titlePx = 46 * s;
+            while (titlePx > 22 * s && Theme.TextWidth(g, title, FD(titlePx), 0.3f * s) > tw) titlePx -= 1 * s;
+            float titleY = y + h - 132 * s;
+            using (var b = new SolidBrush(A(Theme.Mix(Theme.Dim, Theme.Accent, Math.Max(e, badgeBg == Theme.Accent ? 1 : 0)))))
+                g.FillRectangle(b, x + pad, titleY - 14 * s, 28 * s + 20 * s * e, 3 * s);
+            Theme.Label(g, title, FD(titlePx), A(Theme.Text), x + pad, titleY, 40 * s, 0.3f * s);
+            string d = UiLocale.Text(desc);
+            float dpx = 15 * s;
+            while (dpx > 12 * s && g.MeasureString(d, FB(dpx), (int)Math.Max(1, tw)).Height > 46 * s) dpx -= 0.5f * s;
+            Theme.DrawWrapped(g, desc, FB(dpx), A(Theme.Muted), x + pad, y + h - 78 * s, tw, 48 * s);
+            if (live)
+            {
+                float ax = x + w - 46 * s + 6 * s * e;
+                DrawArrow(g, A(Theme.Mix(Theme.Dim, Theme.Accent, e)), ax, y + h - 56 * s);
+            }
         }
 
         // .road-item hover: a red wash that grows from the left
@@ -1745,6 +1763,13 @@ namespace OpenSmash.Launcher
                 PaintStorageSettings(g, W, H, x, cw, listTop, viewH);
                 return;
             }
+            if (tab < _settingsTabs.Length && _settingsTabs[tab].Name == "DLC")
+            {
+                _settingsMaxScroll = 0;
+                _settingsScroll = 0;
+                PaintDlcSettings(g, W, H, x, cw, listTop, viewH);   // (LauncherForm.Dlc.cs)
+                return;
+            }
             if (tab < _settingsTabs.Length && string.Equals(_settingsTabs[tab].Name, "Update", StringComparison.OrdinalIgnoreCase))
             {
                 _settingsMaxScroll = 0;
@@ -1753,11 +1778,15 @@ namespace OpenSmash.Launcher
                 return;
             }
 
+            // (Settings > SSBU Arena: its schema asked when the tab is shown, as Storage asks its sizes)
+            if (IsArenaTab(tab) && _arenaSettings == null && !_arenaSettingsBusy && !_arenaSettingsFailed && _arenaState.Kind != OpenSmash.Core.Arena.ArenaStateKind.Installing)
+                _ = ArenaLoadSettings();
+
             _volTrackValid = false;
             Font valueFont = FM(13 * s);
             float valueSpacing = 13 * s * 0.06f;
             float longestValue = 0;
-            foreach (var set in _settings)
+            foreach (var set in _settings.Where(x => IsArenaKey(x.Key) == IsArenaTab(tab)))   // (SSBU Arena's long choices size its own tab only)
             {
                 if (set.Labels == null) continue;
                 for (int vi = 0; vi < set.Labels.Length; vi++)
@@ -1782,6 +1811,7 @@ namespace OpenSmash.Launcher
                 Theme.Label(g, name, hf, A(Theme.Accent), x, hy, headerH, 12 * s * 0.16f);
                 float rule = x + Theme.TextWidth(g, name, hf, 12 * s * 0.16f) + 14 * s;
                 if (rule < x + cw) HLine(g, rule, x + cw, hy + headerH / 2);
+                if (IsArenaTab(tab)) PaintArenaTabNote(g, x, hy, cw, headerH);   // (LauncherForm.ArenaSettings.cs)
                 int local = 0;
                 foreach (var key in _settingsTabs[tab].SettingKeys)
                 {
@@ -1812,7 +1842,7 @@ namespace OpenSmash.Launcher
 
                     float lx = x + 76 * s + shift;
                     Theme.Label(g, set.Label.ToUpperInvariant(), FD(24 * s), A(enabled ? Theme.Text : Theme.Dim), lx, ry + 14 * s, 22 * s, 0.24f * s);
-                    Theme.DrawText(g, SettingInfo.GetValueOrDefault(set.Key, ""), FB(13.5f * s), A(enabled ? Theme.Muted : Theme.Dim), lx, ry + 42 * s, ctlX - lx - 24 * s, 20 * s);
+                    Theme.DrawText(g, SettingHelp(set), FB(13.5f * s), A(enabled ? Theme.Muted : Theme.Dim), lx, ry + 42 * s, ctlX - lx - 24 * s, 20 * s);
 
                     float cy = ry + (rowH - ctlH) / 2;
                     string val = ShownValue(set);
@@ -1846,7 +1876,7 @@ namespace OpenSmash.Launcher
                             using (var b = new SolidBrush(A(swatch))) g.FillRectangle(b, ctlX + ctlW - 22 * s - sw, cy + 8 * s, sw, sw);
                             using (var pen = new Pen(A(Theme.Mix(Theme.Line, Theme.Text, .4f)), Math.Max(1, s))) g.DrawRectangle(pen, ctlX + ctlW - 22 * s - sw, cy + 8 * s, sw, sw);
                         }
-                        else if (!set.Text && set.Key is not ("theme_save" or "theme_reset"))   // (buttons, not lists: no arrow)
+                        else if (!set.Text && set.Key is not ("theme_save" or "theme_reset") && !ArenaButtonRow(set))   // (buttons, not lists: no arrow)
                         {
                             float chx = ctlX + ctlW - 32 * s, chy = cy + ctlH / 2, ca = 4.5f * s, dir = isOpen ? -1 : 1;
                             using (var pen = new Pen(A(isOpen ? Theme.Accent : Theme.Mix(Theme.Muted, Theme.Text, fh)), Math.Max(1.2f, 1.6f * s)))

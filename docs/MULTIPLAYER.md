@@ -123,6 +123,7 @@ The game's own **Online** menu works with OpenSmash's game server, which runs in
 | An error code starting with **2306** | The game can't reach the game server. The lobby in `online_server.txt` has none (port 39420, or a lobby that runs without one), or something blocks TCP to it. |
 | Quickplay keeps waiting | Nobody with your lobby code is searching right now. Find players on the [OpenSmash-Ultimate Discord](https://discord.gg/pkgyYGf3YB). |
 | "The connection was interrupted due to excessive inactivity" or "... self-destructs" | The game's own Online rules: a player who stands still or falls off too often is sent back to the menu. |
+| "Unsporting behaviour or disconnected ... temporarily banned" | You shouldn't see it any more: OpenSmash turns the game's online penalty off, so nobody is banned from Online mode, whatever happened in a match (a disconnection, a match cut short, a player who left). If you still see it, send your `play.log`: its `[net] penalty:` lines say what happened. |
 
 ### Battle Arenas
 
@@ -212,6 +213,17 @@ Private rooms always go through the host.
 ## Private room
 
 One player hosts a room on their own PC; the others join it with the host's address. Agree on a room name first, for example `smash`.
+
+### From the launcher or the settings menu
+
+No batch files and no server. In the launcher, **PLAY → Host / Join** starts the game once with your enabled mods (the host and the joiner need the same mods, as in any room); your mod list and settings stay as they are.
+
+- **Host:** open **Host / Join**, then press **Host**. The game copies your room code to the clipboard (settings menu: **Online → Copy room code** copies it again). In the game: **Local Wireless → Create a Room**. The code contains your internet address: share it only with people you trust.
+- **Friends:** open **Host / Join**, type or paste the host's room code, then **Join**. In the game: **Local Wireless → Rooms List**.
+
+To host or join at every start instead, set **Play online in** in the game's settings menu (below); a typed room code also works as the launcher's **Your own server**.
+
+In the game's settings menu these are **Online → Play online in → host a room (this PC)** and **your own server**; in `online_server.txt`, the host's line is `host` (or `host ourroom`). The router and firewall notes below apply the same way.
 
 ### The host
 
@@ -343,6 +355,7 @@ The public lobby's game server log names players by name, player ID and account 
 | `SSBU_RB_NET=online[,<delay>]` | The game's own matches with rollback: Quickplay ([Rollback in Online mode](#rollback-in-online-mode)) and Local Wireless rooms ([Rollback in Local Wireless rooms](#rollback-in-local-wireless-rooms)); the players and their numbers come from each match. The default for a game started with `--online`. |
 | `SSBU_NET_PING=0/1` | The ping and the input delay on screen in online rollback fights, and the room's ping list ([Rollback in Online mode](#rollback-in-online-mode)). Default `1`; over `display.ini`'s `net_ping`, which the launcher's **Ping in online fights** writes. |
 | `SSBU_RB=0` | No rollback: the game's own netcode for every match, also when started with `--online` (as **Online > Rollback netcode** off). `SSBU_RB_NET=off` keeps the savestates but no rollback netplay. |
+| `SSBU_NET_PENALTY=game` | Tests: the game's own online penalty and its temporary bans, as the game has them. Unset (the default), the penalty is off: no ban, its records dropped, `[net] penalty:` lines in the log (`SSBU_NET_PENALTY_LOG=0`: none). `SSBU_NET_PENALTY_TEST=<n>[,<frames>[,<kind>]]` adds n records of that kind (default 6, "disconnected") once, that many menu frames (1800) into an online start, and logs what the game's own check and OpenSmash's say. |
 | `SSBU_ONLINE_COUNTRY` | The country Online mode reports, as two letters such as `GB`. Default `US`. |
 | `SSBU_ONLINE_SERVER` | `off` turns Online mode off. Otherwise the game server's address inside the lobby, `10.13.0.1:60000` by default; only for tests. |
 

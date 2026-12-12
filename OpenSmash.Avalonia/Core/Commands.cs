@@ -62,7 +62,7 @@ public static class Commands
         return values;
     }
     public static readonly string[] ClearedGameVariables = YuzuRoomSettings.ClearedGameVariables
-        .Concat(["SSBU_RENDERER", "SSBU_DISPLAY"]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        .Concat(["SSBU_RENDERER", "SSBU_DISPLAY", "SSBU_PRIVATE_PLAY"]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
     public static Command Play(Project project, bool online) => project.Platform switch
     {

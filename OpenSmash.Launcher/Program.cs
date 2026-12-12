@@ -192,7 +192,7 @@ namespace OpenSmash.Launcher
     static class GameFolder
     {
         static readonly string[] ClearedVars = OpenSmash.Core.YuzuRoomSettings.ClearedGameVariables
-            .Concat(new[] { "SSBU_RENDERER", "SSBU_DISPLAY" })
+            .Concat(new[] { "SSBU_RENDERER", "SSBU_DISPLAY", "SSBU_PRIVATE_PLAY" })
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 

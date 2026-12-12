@@ -10,6 +10,7 @@ public static class ProcessRunner
     {
         var info = command.StartInfo(capture: true);
         if (game) foreach (string name in Commands.ClearedGameVariables) info.Environment.Remove(name);
+        if (game && command.Environment != null) foreach (var entry in command.Environment) info.Environment[entry.Key] = entry.Value;
         if(environment!=null)foreach(var entry in environment)info.Environment[entry.Key]=entry.Value;
         using var process = new Process { StartInfo = info };
         if(logPath!=null)Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(logPath))!);
@@ -18,7 +19,16 @@ public static class ProcessRunner
         if (!process.Start()) throw new InvalidOperationException("The process could not start.");
         if(inputReady==null) process.StandardInput.Close();
         else {process.StandardInput.AutoFlush=true;inputReady(process.StandardInput);}
-        using var registration = cancellation.Register(() => { try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } });
+        // (65530092, 0.5.7 on Linux: a child of the tree that is not ours to end - "Operation not permitted" - threw
+        // Win32Exception out of the cancellation and crashed the launcher; the process itself is then ended alone)
+        using var registration = cancellation.Register(() =>
+        {
+            try { process.Kill(entireProcessTree: true); }
+            catch (Exception e) when (e is InvalidOperationException || e is System.ComponentModel.Win32Exception || e is AggregateException || e is NotSupportedException)
+            {
+                try { process.Kill(); } catch (Exception) { }
+            }
+        });
         async Task Read(StreamReader reader)
         {
             while (await reader.ReadLineAsync() is string text)

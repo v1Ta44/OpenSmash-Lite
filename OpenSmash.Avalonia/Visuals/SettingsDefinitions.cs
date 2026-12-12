@@ -196,6 +196,14 @@ void InitializeSettings() {
             return list.ToArray();
         }
 
+        static string[] LobbyValues(bool hosting) => SettingDefaults.LobbyValues(OpenSmash.Core.YuzuRoomSettings.Supported).Concat(hosting ? new[] { "host" } : Array.Empty<string>()).ToArray();
+
+        static string[] LobbyLabels(bool hosting)
+        {
+            var all = new[] { "Official lobby (relay only, EU / NA East / SA)", "Private lobby (a code)", "Your own server", "Host a room (set in the game's menu)", "This network (LAN)", "Offline" };
+            return SettingDefaults.LobbyLabels(OpenSmash.Core.YuzuRoomSettings.Supported).Concat(hosting ? new[] { all[3] } : Array.Empty<string>()).ToArray();
+        }
+
         static string IniValue(string path, string section, string key)
         {
             if (!File.Exists(path)) return null;
@@ -324,7 +332,7 @@ void InitializeSettings() {
                 unset = false;
             }
             _iniValues["lobby"] = lobby;
-            _iniValues["code"] = code != "" ? code : IniValue(launcherIni, "opensmash", "code") ?? "";
+            _iniValues["code"] = code != "" || lobby == "host" ? code : IniValue(launcherIni, "opensmash", "code") ?? "";
             string savedServer = IniValue(launcherIni, "opensmash", "server") ?? "";
             if (SettingDefaults.MeansPublicLobby(savedServer)) savedServer = "";   // (issue #389: an old public lobby, not "your own server")
             _iniValues["server"] = server != "" ? server : savedServer;
@@ -349,6 +357,10 @@ void InitializeSettings() {
             // below as the official lobby)
             OpenSmash.Core.OnlineSettings.Normalize(_iniValues);
             if (unset) _changedSettings.Add("lobby");
+            // (hosting is the Host / Join button's: listed only while the game's menu has it set)
+            var lobbyRow = _settings.First(s => s.Key == "lobby");
+            lobbyRow.Values = LobbyValues(_iniValues["lobby"] == "host");
+            lobbyRow.Labels = LobbyLabels(_iniValues["lobby"] == "host");
             var gpu = _settings.First(s => s.Key == "gpu");
             if (!gpu.Values.Contains(_iniValues["gpu"]))
             {
@@ -431,7 +443,7 @@ void InitializeSettings() {
             if (!yuzuLobby && serverChanged)
             {
                 // (a code or a server reset by the lobby choice is reset in the remembered copy too: none comes back stale)
-                if (code != "" || !string.IsNullOrEmpty(IniValue(launcherIni, "opensmash", "code"))) SetIni(launcherIni, "opensmash", "code", code);
+                if (lobby != "host" && (code != "" || !string.IsNullOrEmpty(IniValue(launcherIni, "opensmash", "code")))) SetIni(launcherIni, "opensmash", "code", code);
                 if (host != "" || !string.IsNullOrEmpty(IniValue(launcherIni, "opensmash", "server"))) SetIni(launcherIni, "opensmash", "server", host);
             }
         }

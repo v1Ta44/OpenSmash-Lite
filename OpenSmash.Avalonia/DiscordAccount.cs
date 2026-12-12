@@ -121,7 +121,19 @@ namespace OpenSmash.Launcher
         {
             string path = TokenPath(repo), tmp = path + ".tmp";
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(tmp, t.Format(), new UTF8Encoding(false));
+            if (!OperatingSystem.IsWindows())
+            {
+                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    using var sw = new StreamWriter(fs, new UTF8Encoding(false));
+                    sw.Write(t.Format());
+                }
+            }
+            else
+            {
+                File.WriteAllText(tmp, t.Format(), new UTF8Encoding(false));
+            }
             File.Move(tmp, path, true);
         }
 
@@ -310,7 +322,7 @@ namespace OpenSmash.Launcher
             }
             catch (IOException) { }
             string host = server.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
-            if (host != "" && !new[] { "off", "lan" }.Contains(host.ToLowerInvariant()) && !OpenSmash.Core.OfficialLobby.Means(host, repo))
+            if (host != "" && !new[] { "off", "lan", "host" }.Contains(host.ToLowerInvariant()) && !OpenSmash.Core.OnlineSettings.IsRoomCode(host) && !OpenSmash.Core.OfficialLobby.Means(host, repo))
             {
                 if (!host.Contains(':')) host += ":39420";
                 if (!list.Contains(host, StringComparer.OrdinalIgnoreCase)) list.Add(host);
@@ -405,10 +417,11 @@ namespace OpenSmash.Launcher
             string nsa = NsaId(repo);
             if (nsa == "") return 0;
             string token = t?.Access ?? "";
+            var official = new HashSet<string>(PublicLobbies(repo), StringComparer.OrdinalIgnoreCase);
             var posts = Lobbies(repo).Select(async lobby =>
             {
                 bool ok = false;
-                if (token != "")
+                if (token != "" && official.Contains(lobby))
                 {
                     var (code, error) = await PostJson($"http://{lobby}/gsp/link", LinkBody(nsa, token, shown, false), cancel);
                     if (code == 403 && error == "unknown player")

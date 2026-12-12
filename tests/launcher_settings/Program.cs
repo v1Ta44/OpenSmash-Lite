@@ -55,11 +55,15 @@ static partial class Tests
             Profiles();
             Remap(Path.Combine(root, "remap"));
             Feed().GetAwaiter().GetResult();
+            NoticeChecks(Path.Combine(root, "notices"));   // (NoticeTests.cs: notices from the team)
             Presence(Path.Combine(root, "presence"));
             ShaderRebuild(Path.Combine(root, "shaders"));
             UpdateChannel().GetAwaiter().GetResult();
             GameRestart(Path.Combine(root, "restart"));
             GameClose();
+            ArenaUi(Path.Combine(root, "arena"));   // (ArenaUiTests.cs: the RANKED card and Settings > SSBU Arena)
+            GameFolderChecks(Path.Combine(root, "game folder"));   // (GameFolderTests.cs: the setup window's game folder)
+            DlcChecks(Path.Combine(root, "dlc"));   // (DlcTests.cs: Settings > DLC)
             // (a real SDL3.dll, when one is given: it loads and lists the pads, none needed)
             string? sdl = Environment.GetEnvironmentVariable("LAUNCHER_TEST_SDL_DIR");
             if (!string.IsNullOrEmpty(sdl))
@@ -72,6 +76,9 @@ static partial class Tests
             }
             string? render = Environment.GetEnvironmentVariable("LAUNCHER_TEST_RENDER");
             if (!string.IsNullOrEmpty(render)) Render(Path.Combine(root, "render"), render);
+            if (!string.IsNullOrEmpty(render)) NoticeRender(Path.Combine(root, "render-notice"), render);
+            string? noticeFile = Environment.GetEnvironmentVariable("LAUNCHER_TEST_NOTICE");
+            if (!string.IsNullOrEmpty(render) && !string.IsNullOrEmpty(noticeFile)) NoticeRender(Path.Combine(root, "render-notice-file"), render, noticeFile);
             using (var missing = new SdlPadSource(Path.Combine(root, "nowhere"), root))
                 Check(missing.Problem != "" && missing.Pads().Count == 0, "no SDL3.dll: a reason, no pads");
             Console.WriteLine($"{count} checks passed");
@@ -139,6 +146,7 @@ static partial class Tests
             ("eos", "auto", "auto"), ("EOS", "auto", "auto"), ("eos mine", "private", pub + " mine"),   // (Epic Online Services, gone in 0.5.0: the official lobby)
             ("lan", "lan", "lan"), (pub, "auto", "auto"), (pub + " friends", "private", pub + " friends"),
             ("10.0.0.2:39420", "custom", "10.0.0.2:39420"), ("10.0.0.2:39420 abc", "custom", "10.0.0.2:39420 abc"),
+            ("host", "host", "host"), ("host ourroom", "host", "host ourroom"), ("5ZQ9P-RK1Y8", "custom", "5ZQ9P-RK1Y8"),
         };
         foreach (var c in cases)
         {
@@ -574,6 +582,13 @@ static partial class Tests
         Check(ProjectSetup.ReleaseTagFromPath("/O/R/releases/tag/v1.0%2Bx") == "v1.0+x" && ProjectSetup.ReleaseTagFromPath("/O/R/releases") == null,
             "the tag of a releases/tag/ address");
 
+        Check(LauncherForm.SettingRowIndex("set:12") == 12 && LauncherForm.SettingRowIndex("set:3:dd") == 3,
+            "right click: a setting's row and its value box give the setting");
+        Check(LauncherForm.SettingRowIndex("set:3:opt:1") == -1 && LauncherForm.SettingRowIndex("set:") == -1
+            && LauncherForm.SettingRowIndex("set:x:dd") == -1 && LauncherForm.SettingRowIndex("tab:2") == -1
+            && LauncherForm.SettingRowIndex("") == -1 && LauncherForm.SettingRowIndex(null) == -1
+            && LauncherForm.SettingRowIndex("set:-1") == -1,
+            "right click: a list's option, another id or nothing is not a setting (no exception)");
         Check(LauncherForm.UpdateRefFor(new ProjectSetup.LatestRelease("v0.4.1", false, ""), out string name) == "v0.4.1" && name == "v0.4.1", "a tag is compared with");
         Check(LauncherForm.UpdateRefFor(new ProjectSetup.LatestRelease(null, true, ""), out name) == "main" && name == "main", "no release: main");
         bool threw = false;
@@ -683,6 +698,24 @@ static partial class Tests
         for (int i = 0; i < hits.Count; i++)
             for (int j = i + 1; j < hits.Count; j++)
                 Check(!hits[i].R.IntersectsWith(hits[j].R), $"Storage: {hits[i].Id} and {hits[j].Id} do not overlap");
+        // (Settings > DLC, LauncherForm.Dlc.cs: none yet, then a made-up list of 99 and the answer of an add)
+        Set("_settingsTab", Array.FindIndex((Array.ConvertAll((object[])type.GetField("_settingsTabs", flags)!.GetValue(form)!, t => (string)t.GetType().GetField("Name")!.GetValue(t)!)), n => n == "DLC"));
+        Shot("settings-dlc-none.png", "settings");
+        Directory.CreateDirectory(Path.Combine(repo, "dump", "modules"));
+        File.WriteAllLines(Path.Combine(repo, "dump", "modules", "aoc.cfg"), new[] { "# add-on content of 01006A800016E000" }
+            .Concat(Enumerable.Range(1, 99).Select(i => $"{i} {0x01006A800016F000L + i:X16} v0 needs application v15")));
+        Set("_dlcText", "Turned on 98 more DLC packages (99 found). Start the game again if it is open.");
+        Shot("settings-dlc.png", "settings");
+        var dlcHits = ((System.Collections.IList)type.GetField("_hits", flags)!.GetValue(form)!).Cast<object>().Select(h =>
+        {
+            var ht = h.GetType();
+            float F(string n) => (float)(ht.GetField(n)?.GetValue(h) ?? ht.GetProperty(n)!.GetValue(h)!);
+            return (Id: (string)(ht.GetField("Id")?.GetValue(h) ?? ht.GetProperty("Id")!.GetValue(h)!), R: new System.Drawing.RectangleF(F("X"), F("Y"), F("W"), F("H")));
+        }).Where(h => h.Id.StartsWith("dlc:")).ToList();
+        Check(dlcHits.Select(h => h.Id).OrderBy(i => i).SequenceEqual(new[] { "dlc:files", "dlc:folder", "dlc:refresh" }), "DLC: its three buttons drawn");
+        for (int i = 0; i < dlcHits.Count; i++)
+            for (int j = i + 1; j < dlcHits.Count; j++)
+                Check(!dlcHits[i].R.IntersectsWith(dlcHits[j].R), $"DLC: {dlcHits[i].Id} and {dlcHits[j].Id} do not overlap");
         form.Close();
     }
 

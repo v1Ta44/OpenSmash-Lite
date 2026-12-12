@@ -77,6 +77,8 @@ static class Tests
             var values = (Dictionary<string, string>)type.GetField("_iniValues", flags)!.GetValue(launcher)!;
             var write = type.GetMethod("WriteSetting", flags)!;
             var settingsArr = (Array)type.GetField("_settings", flags)!.GetValue(launcher)!;
+            object lobbySetting = settingsArr.Cast<object>().Single(s => (string)s.GetType().GetField("Key")!.GetValue(s)! == "lobby");
+            Check(((string[])lobbySetting.GetType().GetField("Values")!.GetValue(lobbySetting)!).Contains(OnlineSettings.Yuzu), "Yuzu remains available after settings reload");
             var editBox = (TextBox)type.GetField("_settingEdit", flags)!.GetValue(launcher)!;
             var beginEdit = type.GetMethod("BeginEdit", flags)!;
             var commitEdit = type.GetMethod("CommitEdit", flags)!;
@@ -103,6 +105,10 @@ static class Tests
             write.Invoke(launcher, new object[] { "yuzu_server", "bad host" });
             var cur = (YuzuRoomSettings)type.GetMethod("CurrentYuzuSettings", flags)!.Invoke(launcher, null)!;
             Check(cur.Validate("", requireServer: false) != null, "WinForms still validates malformed server");
+            var privatePlay = type.GetField("_privatePlay", flags)!;
+            privatePlay.SetValue(launcher, PrivatePlay.Environment(true, ""));
+            Check((bool)saveSettings.Invoke(launcher, null)!, "Host / Join ignores invalid saved Yuzu settings");
+            privatePlay.SetValue(launcher, null);
 
             launcher.Close();
             Console.WriteLine($"{count} checks passed");

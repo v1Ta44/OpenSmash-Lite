@@ -155,6 +155,7 @@ public sealed partial class MainWindow : Window
                 case "bootstrap:download":await DownloadProject();break;
                 case "bootstrap:cancel":_bootstrapCancel?.Cancel();break;
                 case "play":await Play();break;
+                case "hostjoin":await HostJoin();break;
                 case "settings:shaders":await CompileShaders("medium");break;
                 case "settings:game":Surface.Navigate("setup");break;   // the build re-reads the game folder's DLC; finished steps are skipped
                 case "shaders:cancel":_shaderCancel?.Cancel();break;
@@ -259,7 +260,7 @@ public sealed partial class MainWindow : Window
         finally{_playPreflight=false;}
         if(_closed)return;
         if(await CheckStaleGame(p))return;   // (v0.5.5: a game not rebuilt after an update said first; Play again starts it as it is)
-        bool yuzuMode=Surface.IsYuzuLobby;
+        bool yuzuMode=Surface.PrivatePlay == null && Surface.IsYuzuLobby;
         Surface.GameRunning=true;Surface.StartingGame=true;Surface.InvalidateVisual();
         try
         {
@@ -298,7 +299,7 @@ public sealed partial class MainWindow : Window
             else
             {
                 // (v0.5.0: the account's lobby ticket for the official lobbies, renewed while the game runs; MainWindow.Account.cs)
-                gameEnv=await AccountPassForGame(p.Root);
+                gameEnv=WithPrivatePlay(await AccountPassForGame(p.Root));
             }
             PresenceStop();   // (the game's own Rich Presence takes over; MainWindow.Discord.cs)
             int exit;
