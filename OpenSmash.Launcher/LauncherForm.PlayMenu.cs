@@ -12,13 +12,10 @@ namespace OpenSmash.Launcher
     // play, all from here) across the page.
     public partial class LauncherForm
     {
-        /// <summary>the cards shown, in reading order (two per row)</summary>
-        static string[] PlayChoices => CompetitiveOn
-            ? new[] { "play:vanilla", "play:mods", "play:hostjoin", "play:arena" }
-            : new[] { "play:vanilla", "play:mods", "play:hostjoin" };
+        /// <summary>the play choices, including direct host/join</summary>
+        static string[] PlayChoices => new[] { "play:vanilla", "play:mods", "play:hostjoin" };
 
-        /// <summary>the cards in a row: three above the RANKED card, else two</summary>
-        static int PlayColumns => CompetitiveOn ? 3 : 2;
+        static int PlayColumns => 2;
 
         void OpenPlayPage()
         {
@@ -42,7 +39,6 @@ namespace OpenSmash.Launcher
                 case "play:mods":
                     if (!Busy) { SetLaunchMode(id == "play:vanilla" ? "vanilla" : "mods"); StartPlay(); }
                     return true;
-                case "play:arena": if (_keys) ArenaPrimary(); return true;   // (Enter: the card's main button; a click acts only on its buttons)
                 case "play:hostjoin": StartHostJoin(); return true;
             }
             return false;
@@ -79,21 +75,13 @@ namespace OpenSmash.Launcher
         {
             float s = _s, x = Gutter * s, y = ContentTop * s;
             int cols = PlayColumns;
-            // the play cards tall (the page's main choice), the RANKED card lower under them; without it two rows of two;
-            // all of it above the status bar at any size (everything is drawn from the height)
-            float gap = 18 * s, cw = (W - 2 * x - gap * (cols - 1)) / cols, ch = (cols > 2 ? 236 : 200) * s;
+            float gap = 18 * s, cw = (W - 2 * x - gap * (cols - 1)) / cols, ch = 200 * s;
             PaintSectionHead(g, "01 / PLAY", "PLAY");
             var choices = PlayChoices;
             for (int i = 0; i < choices.Length; i++)
             {
                 string id = choices[i];
                 bool selected = _keys && i == _sel && !_hover.StartsWith("play:");
-                if (id == "play:arena")
-                {   // (across the page, under the three and lower than they are: LauncherForm.Arena.cs)
-                    float ay = y + 16 * s + ch + gap, ah = Math.Min(156 * s, H - StatusH * s - 12 * s - ay);
-                    PaintArenaCard(g, x, ay, W - 2 * x, ah, i, selected);
-                    continue;
-                }
                 var (badge, title, desc) = id switch
                 {
                     "play:vanilla" => ("VANILLA", "PLAY VANILLA", "The game as it is: your mods stay off."),

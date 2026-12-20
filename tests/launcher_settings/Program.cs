@@ -1,6 +1,6 @@
-﻿// The launcher's settings against the game's: a fresh folder shows the game's defaults and writes nothing, what the
+// The launcher's settings against the game's: a fresh folder shows the game's defaults and writes nothing, what the
 // game's settings menu saved is read back and never written over, the online lobby line round-trips as the game reads
-// it; the remap page's controllers.ini sections (simulated pads: no controller is needed); the home page's lobby feed.
+// it; the remap page's controllers.ini sections (simulated pads: no controller is needed).
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
@@ -11,17 +11,6 @@ static partial class Tests
 {
     static int count;
     static void Check(bool ok, string name) { if (!ok) throw new Exception("FAIL " + name); count++; Console.WriteLine("PASS " + name); }
-
-    sealed class FakePads : IPadSource
-    {
-        public string Problem { get; set; } = "";
-        public List<PadDevice> List = new();
-        public HashSet<string> Held = new();
-        public bool Disposed;
-        public IReadOnlyList<PadDevice> Pads() => List.ToList();
-        public ISet<string> Pressed(uint id) => new HashSet<string>(Held);
-        public void Dispose() => Disposed = true;
-    }
 
     sealed class Refuse : HttpMessageHandler
     {
@@ -36,6 +25,17 @@ static partial class Tests
             Task.FromResult(Pages.TryGetValue(request.RequestUri!.AbsolutePath, out var body)
                 ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) }
                 : new HttpResponseMessage(HttpStatusCode.NotFound));
+    }
+
+    sealed class FakePads : IPadSource
+    {
+        public string Problem { get; set; } = "";
+        public List<PadDevice> List = new();
+        public HashSet<string> Held = new();
+        public bool Disposed;
+        public IReadOnlyList<PadDevice> Pads() => List.ToList();
+        public ISet<string> Pressed(uint id) => new HashSet<string>(Held);
+        public void Dispose() => Disposed = true;
     }
 
     [STAThread]
@@ -54,9 +54,7 @@ static partial class Tests
             SameFilesAsTheGame(Path.Combine(root, "sync"));
             Profiles();
             Remap(Path.Combine(root, "remap"));
-            Feed().GetAwaiter().GetResult();
             NoticeChecks(Path.Combine(root, "notices"));   // (NoticeTests.cs: notices from the team)
-            Presence(Path.Combine(root, "presence"));
             ShaderRebuild(Path.Combine(root, "shaders"));
             UpdateChannel().GetAwaiter().GetResult();
             GameRestart(Path.Combine(root, "restart"));
@@ -616,34 +614,6 @@ static partial class Tests
         Environment.SetEnvironmentVariable("SSBU_UPDATE_SAY_CURRENT", null);
     }
 
-    static async Task Feed()
-    {
-        const string status = "{\"updated\":\"2026-11-16T13:57:58Z\",\"online\":5,\"rooms\":1,\"arenas\":0,\"open_rooms\":1,\"playing\":0,\"ranked\":78}";
-        const string board = "{\"updated\":\"x\",\"ranked\":3,\"players\":[" +
-            "{\"id\":\"bbb\",\"rank\":2,\"gsp\":1603,\"fighter\":0,\"fighters\":{}}," +
-            "{\"id\":\"aaa\",\"rank\":1,\"gsp\":1658,\"fighter\":16,\"name\":\"Ann\\u0007ie\",\"avatar\":\"https://cdn.discordapp.com/embed/avatars/3.png\"}," +
-            "{\"id\":\"ccc\",\"rank\":3,\"gsp\":1500,\"fighter\":23,\"avatar\":\"http://evil.example/x.png\"}]}";
-        var s = CommunityFeed.ParseStatus(status)!;
-        Check(s.Online == 5 && s.OpenRooms == 1 && s.Rooms == 1 && s.Ranked == 78, "status.json counts");
-        Check(CommunityFeed.ParseStatus("<html>") == null && CommunityFeed.ParseStatus("[]") == null, "not a status: null");
-        var b = CommunityFeed.ParseBoard(board, 2)!.Value;
-        Check(b.Ranked == 3 && b.Top.Count == 2 && b.Top[0].Rank == 1 && b.Top[1].Id == "bbb", "top N by rank");
-        Check(CommunityFeed.Who(b.Top[0]) == "Annie" && CommunityFeed.Who(b.Top[1]) == "Mario player", "a chosen name, else the main fighter");
-        Check(b.Top[0].Avatar == "https://cdn.discordapp.com/embed/avatars/3.png" && b.Top[1].Avatar == "", "a row's Discord avatar, none when absent");
-        Check(CommunityFeed.Mine(board, "ccc")?.Avatar == "" && CommunityFeed.AvatarUrl("https://cdn.discordapp.com.evil.example/a.png") == "", "an avatar not on Discord's CDN: initials");
-        Check(CommunityFeed.Initials("Ann Bee") == "AB" && CommunityFeed.Initials("mario player") == "MP" && CommunityFeed.Initials("x") == "X"
-              && CommunityFeed.Initials("  ") == "?", "initials when there is no picture");
-        Check(CommunityFeed.Mine(board, "ccc")?.Gsp == 1500 && CommunityFeed.Mine(board, "zzz") == null, "the player's own row past the top");
-        Check(CommunityFeed.ParseBoard("{\"players\":3}") == null, "not a leaderboard: null");
-        var down = await CommunityFeed.Fetch(new HttpClient(new Refuse()), CancellationToken.None);
-        Check(down.Status == null && down.Board == null, "lobby offline: nothing, no exception");
-        var serve = new Serve(); serve.Pages["/status.json"] = status; serve.Pages["/leaderboard.json"] = board;
-        var up = await CommunityFeed.Fetch(new HttpClient(serve), CancellationToken.None);
-        Check(up.Status?.Online == 5 && up.Board == board, "lobby up: both pages");
-        Check(CommunityFeed.Every == TimeSpan.FromSeconds(60), "the lobby's own pages asked again every 60 s");
-        Check(OpenSmash.Core.CommunityPoll.Parse(null) == TimeSpan.FromMinutes(5), "the accounts service asked again every 5 minutes");
-    }
-
     // (by hand: LAUNCHER_TEST_RENDER=<folder> draws the home page's column and the remap page off screen into PNGs)
     static void Render(string repo, string outDir)
     {
@@ -653,10 +623,6 @@ static partial class Tests
         var type = typeof(LauncherForm);
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
         void Set(string f, object? v) => type.GetField(f, flags)!.SetValue(form, v);
-        Set("_lobby", CommunityFeed.ParseStatus("{\"online\":5,\"rooms\":1,\"open_rooms\":1,\"ranked\":78}"));
-        var board = CommunityFeed.ParseBoard("{\"ranked\":78,\"players\":[" + string.Join(",", Enumerable.Range(1, 12).Select(i =>
-            $"{{\"id\":\"p{i}\",\"rank\":{i},\"gsp\":{1700 - i * 13},\"fighter\":{i * 7 % 80}{(i % 3 == 0 ? ",\"name\":\"Player " + i + "\"" : "")}}}")) + "]}")!.Value;
-        Set("_top", board.Top); Set("_ranked", board.Ranked); Set("_lobbyAsked", true); Set("_mine", board.Top[3]); Set("_discordHasApp", true);
         form.StartPosition = FormStartPosition.Manual;
         form.Location = new System.Drawing.Point(-20000, -20000);
         form.ClientSize = new System.Drawing.Size(1280, 720);
@@ -719,16 +685,5 @@ static partial class Tests
         form.Close();
     }
 
-    static void Presence(string repo)
-    {
-        string build = Path.Combine(repo, "build");
-        Directory.CreateDirectory(build);
-        Check(DiscordPresence.Start(build, "1234567890") == null, "no SDK beside the game: no presence, no failure");
-        File.WriteAllText(Path.Combine(build, "discord_partner_sdk.dll"), "not a library");
-        Check(DiscordPresence.Start(build, "1234567890") == null, "a broken SDK: no presence, no failure");
-        Check(DiscordPresence.Start(build, "") == null, "no application id: none");
-        Environment.SetEnvironmentVariable("SSBU_DISCORD", "0");
-        Check(DiscordPresence.SdkPath(build) == null, "SSBU_DISCORD=0 turns it off");
-        Environment.SetEnvironmentVariable("SSBU_DISCORD", null);
-    }
+
 }

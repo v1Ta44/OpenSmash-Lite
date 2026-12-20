@@ -296,8 +296,6 @@ namespace OpenSmash.Launcher
                 }
                 CommitEdit();
                 PersistSettings();
-                CommunityStop();
-                ArenaClosing();   // (LauncherForm.Arena.cs: a PLAY of SSBU Arena still starting is stopped)
                 // Only kill the game if the launcher is closing without having
                 // launched it (Play sets _waitingForGame and lets it run on).
                 if (!_waitingForGame && _gameProcess != null && !_gameProcess.HasExited)
@@ -330,12 +328,11 @@ namespace OpenSmash.Launcher
                 _ = EnsureOwnPythonAsync();   // (not awaited: the launcher does not wait for pip, nor stop if it fails)
                 UpdateMods();
                 ScanForNewMods();
-                _ = CheckUpdatesAtBootAsync();
                 // (an online_server.txt without a line: the official lobby, the default - OpenSmash.Core.OnlineSettings)
                 OpenSmash.Core.OnlineSettings.EnsureLine(GameFolder.ConfigFile(_repo, "online_server.txt"));
-                DiscordInit();   // (LauncherForm.Discord.cs: the account, refreshed if it expired)
-                CommunityInit();   // (LauncherForm.Community.cs: the home page's right column, and Rich Presence)
-                ArenaInit();   // (LauncherForm.Arena.cs: the Play page's RANKED card, Settings > SSBU Arena)
+                AccountInit();
+                RegionView();
+                _ = RegionMeasure();
                 _ = NoticesInitAsync();   // (LauncherForm.Notices.cs: a notice from the team, shown once)
                 // The marketplace browser is heavy. Let the boot animation finish before it starts.
                 await Task.Delay(1100);
@@ -784,13 +781,6 @@ namespace OpenSmash.Launcher
                 return p.ExitCode == 0;
             }
             catch { return false; }
-        }
-
-        async Task CheckUpdatesAtBootAsync()
-        {
-            if (!OpenSmash.Core.StandaloneMode.EcosystemEnabled) return;
-            await Task.Delay(1600);
-            if (!IsDisposed) await CheckForUpdatesAsync(true);
         }
 
         // Update channel (issue #329): the newest versioned release by default; main commit by commit is opt-in for
@@ -2351,7 +2341,7 @@ namespace OpenSmash.Launcher
                 if (_changed.Contains("region"))
                 {
                     OpenSmash.Core.ServerRegion.SetSetting(_repo, _iniValues.GetValueOrDefault("region", "auto"));
-                    _ = RegionChanged();   // (LauncherForm.Community.cs: the players online and the leaderboard are that region's)
+                    _ = RegionSelectionChanged();
                 }
             }
             catch { }
@@ -2387,7 +2377,6 @@ namespace OpenSmash.Launcher
                     return false;
                 }
                 WriteSettingsFiles();
-                PresenceStop();
                 return true;
             }
             string code = _iniValues.GetValueOrDefault("code", "").Replace(" ", "");
@@ -2405,7 +2394,6 @@ namespace OpenSmash.Launcher
                 return false;
             }
             WriteSettingsFiles();
-            PresenceStop();   // (the game starts next: its own Rich Presence takes over from the launcher's)
             return true;
         }
 
@@ -2433,7 +2421,6 @@ namespace OpenSmash.Launcher
             
             if (name == "mods" || name == "setup_modding") UpdateMods();
             if (name == "settings") { if (!_settingsLoaded) ReadSettings(); else ReloadSettingsIfChanged(); }
-            if (name == "competitive") _ = RankedRefresh();   // (LauncherForm.Competitive.cs)
 
             // The marketplace caches what is installed (plugins, loaders, mods) so its
             // requirement chips stay accurate; refresh it whenever it is opened.
@@ -2932,11 +2919,8 @@ namespace OpenSmash.Launcher
             if (_openDropdownKey != null && _openDropdownKey.StartsWith("modpick:") && !id.StartsWith("modpick:"))
                 _openDropdownKey = null;
             if (ActivateNoticeHit(id)) return;   // (LauncherForm.Notices.cs)
-            if (ActivateCommunityHit(id)) return;
-            if (ActivateCompetitiveHit(id)) return;   // (LauncherForm.Competitive.cs)
             if (ActivateReportHit(id)) return;
             if (ActivateVerifyHit(id)) return;
-            if (ActivateDiscordHit(id)) return;
             if (ActivatePlayHit(id)) return;   // (LauncherForm.PlayMenu.cs)
             if (ActivateArenaHit(id)) return;   // (LauncherForm.Arena.cs: the RANKED card's buttons)
             if (ActivateNavHit(id)) return;

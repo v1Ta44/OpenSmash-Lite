@@ -129,6 +129,7 @@ public sealed partial class MainWindow : Window
         LauncherCrash.Root=_project.Root;   // (v0.5.5: where launcher_crash.log goes)
         // (an online_server.txt without a line: the official lobby, the default - OpenSmash.Core.OnlineSettings)
         if(_backgroundActions)OpenSmash.Core.OnlineSettings.EnsureLine(_project.ConfigFile("online_server.txt"));
+        if(_backgroundActions)AccountInit(_project.Root);
         Surface.SetProject(_project,forceInstaller);
         if(_opened&&_backgroundActions){_=CheckExternalChanges(atBoot:true);_=RegionMeasure(_project.Root);}
     }
@@ -306,7 +307,7 @@ public sealed partial class MainWindow : Window
                 exit=await GameLaunch.Monitor(Commands.Play(p,true) with {Environment=gameEnv},log,()=>{Surface.StartingGame=false;if(!yuzuMode)AccountGameStarted();Hide();},
                     nativeLog:p.Platform==DesktopPlatform.MacOS?p.PathIn("build","play.log"):null);
             }
-            finally{if(!yuzuMode)AccountGameEnded(p.Root);}
+                finally{if(!yuzuMode)AccountGameEnded();}
             // (v0.5.5: the report the game wrote, or one made from its exit code when it crashed without one; MainWindow.Account.cs)
             _=AccountCrashReport(p.Root,started,exit,p.Platform==DesktopPlatform.MacOS?p.PathIn("build","play.log"):log);
             RestoreAfterGame(exit,log,p.PathIn("build"));

@@ -236,17 +236,14 @@ try
             mode+": header navigation leaves the minimize button clear");
     }
     // PLAY opens the Play page and starts nothing; the cards start the game.
-    string? asked=null;surface.ActionRequested+=Asked;void Asked(string id){if(id is "play" or "hostjoin" or "community:arena")asked=id;}
+    string? asked=null;surface.ActionRequested+=Asked;void Asked(string id){if(id is "play" or "hostjoin")asked=id;}
     surface.Activate("nav:play");
     Check(surface.CurrentView=="play"&&asked==null,"PLAY opens the Play page without starting the game");
     surface.FrozenTime=14;Capture("launcher-play");
     surface.Activate("play:vanilla");Check(asked=="play"&&surface.LaunchMode=="vanilla"&&File.ReadAllText(project.PathIn("build","launch_mode.txt")).Trim()=="vanilla","Play vanilla starts without mods and is remembered");
     asked=null;surface.Activate("play:mods");Check(asked=="play"&&surface.LaunchMode=="mods","Play modded starts with mods");
     asked=null;surface.Activate("play:hostjoin");Check(asked=="hostjoin","Host / Join card");
-    asked=null;surface.ArenaSupported=false;surface.Activate("play:arena");Check(asked==null,"SSBU Arena is not opened on a system without it");
-    surface.Navigate("play");surface.FrozenTime=19;Capture("launcher-play-no-arena");
-    surface.ArenaSupported=true;surface.Activate("play:arena");Check(asked=="community:arena","SSBU Arena card hands over");
-    surface.ArenaSupported=OperatingSystem.IsWindows();surface.ActionRequested-=Asked;
+    surface.ActionRequested-=Asked;
     surface.FrozenTime=10;surface.Activate("nav:back");Check(surface.CurrentView=="home","BACK leaves the Play page");
     surface.GameRunning=true;surface.StartingGame=true;Capture("launcher-starting");
     Check(surface.StartingGame,"Play exposes the Starting game state while readiness is pending");
@@ -346,9 +343,6 @@ try
     ThemePersistenceChecks.Run(root);
     SettingsChecks.Run(root);
     RemapChecks.Run(root);
-    CommunityChecks.Run(root);
-    CommunityChecks.Render(root,screenshot==null?null:Path.GetDirectoryName(screenshot));
-    AccountChecks.Run(root,fixture);
     AccountChecks.Region(root);
     RoomsChecks.Run(root);
     SetupReportChecks.Run(root);   // (v0.5.5)

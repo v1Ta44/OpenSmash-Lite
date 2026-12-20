@@ -179,11 +179,9 @@ class LauncherDefaultsTests(unittest.TestCase):
         self.assertIn('static const char *public_lobby(void) { return net_region_lobby(); }', read(RUNTIME / 'net_relay.c'))
         for name in ('gpu_menu.c', 'net_relay.c', 'net_results_auth.c'):   # (no other lobby name is a default in the game)
             self.assertNotRegex(read(RUNTIME / name), r'#define \w+ L?"[^"]*(duckdns|recomps\.wtf)')
-        # (v0.5.0) the Avalonia launcher takes the official lobby from OpenSmash.Core.OfficialLobby too, no host of its own
-        for name in ('CommunityFeed.cs', 'DiscordAccount.cs'):
-            text = read(ROOT / 'OpenSmash.Avalonia' / name)
-            self.assertNotRegex(text, r'"[^"]*(duckdns|recomps\.wtf)[^"]*"', name)
-            self.assertIn('OpenSmash.Core.OfficialLobby.', text, name)
+        # Desktop launchers use shared Core lobby settings and preserve region selection.
+        self.assertIn('OpenSmash.Core.OfficialLobby.', read(ROOT / 'OpenSmash.Launcher' / 'SettingDefaults.cs'))
+        self.assertTrue((ROOT / 'OpenSmash.Avalonia' / 'MainWindow.Region.cs').is_file())
 
     def test_server_regions(self):
         """The official lobbies, one a region: the same table (id, name shown, lobby) in the game and in every launcher,

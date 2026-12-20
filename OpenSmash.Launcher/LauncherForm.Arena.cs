@@ -34,6 +34,8 @@ namespace OpenSmash.Launcher
         /// <summary>OpenSmash's game runs (or is starting): SSBU Arena's PLAY waits</summary>
         bool OpenSmashGameRunning => (_gameProcess != null && !_gameProcess.HasExited) || _waitingForGame || _startingPlay;
 
+        static bool CompetitiveOn => false;
+
         void ArenaInit()
         {
             if (!CompetitiveOn || _arena != null) return;
@@ -275,7 +277,6 @@ namespace OpenSmash.Launcher
                 case "arena:play": ArenaPlay(offline: false); break;
                 case "arena:offline": ArenaPlay(offline: true); break;
                 case "arena:origmenu": ArenaPlay(_arenaLastOffline, originalMenu: true); break;
-                case "arena:signin": AccountSignIn(); break;
                 case "arena:retry": ArenaRetry(); break;
                 case "arena:details": ArenaDetails(); break;
                 case "arena:logs": _ = ArenaOpenPage("settings:help"); break;
@@ -323,8 +324,7 @@ namespace OpenSmash.Launcher
                     if (!s.UpdateRequired && s.Ready) list.Add(("arena:play", "PLAY", false, canPlay && (signedIn || !AccountMode)));
                     break;
                 case ArenaStateKind.Ready:
-                    if (AccountMode && !signedIn) list.Add(("arena:signin", "SIGN IN TO PLAY RANKED", true, !_accountBusy));
-                    else list.Add(("arena:play", "PLAY", true, canPlay));
+                    if (!AccountMode || signedIn) list.Add(("arena:play", "PLAY", true, canPlay));
                     // (0.2.80, protocol 1, has no offline play: its --play-ranked opens SSBU Arena's own window on Ranked)
                     if (v2) list.Add(("arena:offline", "PLAY OFFLINE", false, canPlay));
                     break;
@@ -348,8 +348,7 @@ namespace OpenSmash.Launcher
                         case ArenaOffer.RepairCode: list.Add(("arena:fix", "REBUILD", true, true)); break;
                         case ArenaOffer.Setup: list.Add(("arena:setup", "LINK AGAIN", true, true)); break;
                         case ArenaOffer.SignIn:
-                            list.Add(("arena:signin", "SIGN IN", true, !_accountBusy));
-                            if (v2) list.Add(("arena:offline", "PLAY OFFLINE", false, canPlay));
+                            if (v2) list.Add(("arena:offline", "PLAY OFFLINE", true, canPlay));
                             break;
                     }
                     if (s.Installed && v2) list.Add(("arena:logs", "SEND LOGS", false, true));

@@ -658,7 +658,7 @@ static class Program
                 try { Directory.Delete(accDir, true); } catch { }
             }
         }
-        // ---- fighters by any spelling and their icons (Fighters); SSBU Arena's ranked board (RankedBoard)
+        // ---- fighters by any spelling and their icons (Fighters)
         {
             Check(Fighters.Key("Joker") == "jack" && Fighters.Key("jack") == "jack" && Fighters.Key("ui_chara_jack") == "jack" && Fighters.Key("Pyra / Mythra") == "element"
                   && Fighters.Key("R.O.B.") == "robot" && Fighters.Key("Mr. Game & Watch") == "gamewatch" && Fighters.Key("PT") == "ptrainer" && Fighters.Key("ics") == "ice_climber"
@@ -667,15 +667,6 @@ static class Program
                   && Fighters.IconUrl("popo") == "https://www.ssbuarena.com/fighters/ice_climber/1.png" && Fighters.IconUrl("Ridley") != null && Fighters.IconUrl("nobody") == null,
                   "fighters: SSBU Arena's icon folders");
             Check(Fighters.Name("jack") == "Joker" && Fighters.Name("Pyra / Mythra") == Mastery.FighterName("element") && Fighters.Name("??") == "??", "fighters: names");
-            var rb = RankedBoard.Parse("[{\"rank\":1,\"username\":\"Vex\",\"tag\":7,\"rating\":2586.18,\"games\":11,\"wins\":9,\"losses\":2,\"placed\":true,\"tier\":\"Grandmaster\"," +
-                                       "\"tier_family\":\"Grandmaster\",\"tier_division\":null,\"tier_color\":\"#ff5a6a\",\"region\":\"eu\",\"region_rank\":1,\"total\":2," +
-                                       "\"fighters\":[{\"fighter\":\"Joker\",\"games\":9,\"wins\":7},{\"fighter\":\"Fox\",\"games\":1},{\"fighter\":\"Ike\"},{\"fighter\":\"Wolf\"}]}," +
-                                       "{\"rank\":2,\"username\":\"\",\"rating\":\"1500.5\"},{\"rank\":3,\"username\":\"Ann\",\"rating\":\"1499.4\",\"tier_color\":\"red\",\"tier_division\":2}]");
-            Check(rb != null && rb.Count == 2 && rb[0].Shown == "Vex#0007" && RankedBoard.RatingShown(rb[0]) == "2,586" && rb[0].TierColor == "#FF5A6A" && rb[0].Fighters.Count == 3
-                  && rb[0].Fighters[0].Fighter == "Joker" && rb[0].Region == "eu" && rb[1].Rating > 1499 && rb[1].TierColor == null && rb[1].TierDivision == 2,
-                  "ranked board: rows read (no name skipped, 3 fighters at most, colours checked, numeric ratings)");
-            Check(RankedBoard.Parse("{\"message\":\"x\"}") == null && RankedBoard.Parse("[]")?.Count == 0, "ranked board: an error is no answer, an empty board is one");
-            Check(await RankedBoard.TopAsync(null, null) == null, "ranked board: no accounts service, no answer");
         }
         // ---- the fighter icons kept on disk (Fighters.Icon): a made-up PNG from a fake address, the requests counted
         {
@@ -978,68 +969,11 @@ static class Program
         Check(DiskSpace.DataInPlace == "SSBU_DATA_IN_PLACE" && DiskSpace.Trim == "SSBU_TRIM" && DiskSpace.TrimWhat == "c,nsp,map", "save disk space: the build's own switches");
         Directory.Delete(droot, true);
 
-        // the players online of a region (OnlineCount.cs): the accounts service's lobby_status row, fresh rows only
-        var at = new DateTimeOffset(2026, 11, 17, 12, 0, 0, TimeSpan.Zero);
-        Check(OnlineCount.Path("na-east") == "/rest/v1/lobby_status?select=players,rooms,updated_at&product=eq.opensmash&region=eq.na-east&limit=1", "online count: the region's row of this product is asked");
-        Check(OnlineCount.Parse("[{\"players\":12,\"rooms\":3,\"updated_at\":\"2026-11-17T11:58:30.123456+00:00\"}]", at) == (12, 3), "online count: a fresh row's players and rooms");
-        Check(OnlineCount.Parse("[{\"players\":0,\"rooms\":0,\"updated_at\":\"2026-11-17T12:00:20+00:00\"}]", at) == (0, 0), "online count: nobody online is a count too (and a clock a little behind)");
-        Check(OnlineCount.Parse("[{\"players\":12,\"rooms\":3,\"updated_at\":\"2026-11-17T11:44:59+00:00\"}]", at) == null, "online count: a row older than 15 minutes is unknown");
-        Check(OnlineCount.Parse("[{\"players\":12,\"rooms\":3,\"updated_at\":\"2026-11-17T13:58:30+02:00\"}]", at) == (12, 3), "online count: the time in another zone");
-        Check(OnlineCount.Parse("[]", at) == null, "online count: no row for the region (the older single row only): none, the lobby's own page is shown");
-        Check(OnlineCount.Parse("{\"message\":\"column lobby_status.region does not exist\"}", at) == null && OnlineCount.Parse("<html>", at) == null
-              && OnlineCount.Parse("[{\"players\":\"many\",\"updated_at\":\"2026-11-17T12:00:00Z\"}]", at) == null && OnlineCount.Parse("[{\"players\":5}]", at) == null, "online count: anything else is none");
-        Check(OnlineCount.Parse("[{\"players\":-4,\"updated_at\":\"2026-11-17T12:00:00Z\"}]", at) == (0, 0), "online count: never below zero, rooms optional");
-        Environment.SetEnvironmentVariable("OPENSMASH_ONLINE_COUNT", "lobby");
-        bool lobbyOnly = !OnlineCount.Wanted;
-        Environment.SetEnvironmentVariable("OPENSMASH_ONLINE_COUNT", null);
-        Check(lobbyOnly && OnlineCount.Wanted, "online count: OPENSMASH_ONLINE_COUNT=lobby asks the lobby's own page only");
-        Check(Array.TrueForAll(ServerRegion.All, r => r.Id == "eu" || r.Id == "na-east" || r.Id == "sa"), "online count: the regions' ids are the table's");
-
-        // how often the accounts service is asked for the home page's numbers (CommunityPoll.cs): 5 minutes by default
-        Check(CommunityPoll.Parse(null) == TimeSpan.FromMinutes(5) && CommunityPoll.Parse("") == TimeSpan.FromMinutes(5)
-              && CommunityPoll.Parse("soon") == TimeSpan.FromMinutes(5) && CommunityPoll.Parse("0") == TimeSpan.FromMinutes(5), "community poll: 300 s unless set");
-        Check(CommunityPoll.Parse("60") == TimeSpan.FromSeconds(60) && CommunityPoll.Parse(" 120 ") == TimeSpan.FromSeconds(120), "community poll: OPENSMASH_COMMUNITY_POLL_S=60 is the old pace");
-        Check(CommunityPoll.Parse("5") == TimeSpan.FromSeconds(30) && CommunityPoll.Parse("99999") == TimeSpan.FromHours(1), "community poll: kept within 30 s..1 h");
-        string pollWas = Environment.GetEnvironmentVariable(CommunityPoll.Variable);
-        Environment.SetEnvironmentVariable(CommunityPoll.Variable, "90");
-        var poll90 = CommunityPoll.Interval;
-        Environment.SetEnvironmentVariable(CommunityPoll.Variable, null);
-        var pollDefault = CommunityPoll.Interval;
-        Environment.SetEnvironmentVariable(CommunityPoll.Variable, pollWas);
-        Check(poll90 == TimeSpan.FromSeconds(90) && pollDefault == TimeSpan.FromSeconds(300), "community poll: read from OPENSMASH_COMMUNITY_POLL_S");
-        var five = TimeSpan.FromMinutes(5);
-        Check(CommunityPoll.Next(five, 0) == five && CommunityPoll.Next(five, 1) == five + TimeSpan.FromSeconds(30)
-              && CommunityPoll.Next(five, 0.5) == five + TimeSpan.FromSeconds(15), "community poll: a random 0..30 s on top");
-        Check(CommunityPoll.Next(TimeSpan.FromSeconds(60), 1) == TimeSpan.FromSeconds(60), "community poll: no random wait at the old pace");
-        bool jitterOk = true;
-        for (int i = 0; i < 200; i++) { var n = CommunityPoll.Next(); if (n < pollDefault || n > pollDefault + CommunityPoll.MaxJitter) jitterOk = false; }
-        Check(jitterOk, "community poll: the next wait within the interval and 30 s more");
-        var t0 = new DateTime(2026, 11, 26, 12, 0, 0, DateTimeKind.Utc);
-        Check(CommunityPoll.Due(DateTime.MinValue, t0, five) && !CommunityPoll.Due(t0, t0.AddSeconds(299), five) && CommunityPoll.Due(t0, t0.AddSeconds(300), five),
-              "community poll: shown again, asked only when the last answer is 5 minutes old (or there is none)");
-        Check(!CommunityPoll.Fresh(DateTime.MinValue, t0, five) && CommunityPoll.Fresh(t0, t0.AddSeconds(200), five) && !CommunityPoll.Fresh(t0, t0.AddSeconds(296), five),
-              "community poll: a page opened again within 5 minutes shows the last answer");
-
-        // the top mastery asked at most every 30 minutes (CommunityPoll.BoardInterval): the service keeps that board an hour
-        Check(CommunityPoll.ParseBoard(null) == TimeSpan.FromMinutes(30) && CommunityPoll.ParseBoard("soon") == TimeSpan.FromMinutes(30)
-              && CommunityPoll.ParseBoard("-5") == TimeSpan.FromMinutes(30), "board poll: 1800 s unless set");
-        Check(CommunityPoll.ParseBoard("0") == TimeSpan.Zero && CommunityPoll.ParseBoard("60") == TimeSpan.FromMinutes(5)
-              && CommunityPoll.ParseBoard("99999") == TimeSpan.FromHours(1) && CommunityPoll.ParseBoard(" 900 ") == TimeSpan.FromMinutes(15),
-              "board poll: OPENSMASH_BOARD_POLL_S=0 is the old way (every poll), else kept within 5 min..1 h");
-        var half = TimeSpan.FromMinutes(30);
-        Check(CommunityPoll.BoardDue(DateTime.MinValue, t0, half) && !CommunityPoll.BoardDue(t0, t0.AddMinutes(5), half)
-              && !CommunityPoll.BoardDue(t0, t0.AddMinutes(25), half) && CommunityPoll.BoardDue(t0, t0.AddSeconds(1797), half)
-              && CommunityPoll.BoardDue(t0, t0.AddMinutes(31), half), "board poll: asked first, then at the poll that lands on 30 minutes");
-        Check(CommunityPoll.BoardDue(t0, t0.AddSeconds(1), TimeSpan.Zero), "board poll: 0 = asked at every poll, as before");
-        // (polls every 300..330 s, as CommunityPoll.Next waits: how many board asks in 6 hours of a shown launcher)
-        int asks = 0, polls = 0; var boardAt = DateTime.MinValue; var pollAt = t0; var rnd = new Random(7);
-        while (pollAt < t0.AddHours(6)) { polls++; if (CommunityPoll.BoardDue(boardAt, pollAt, half)) { asks++; boardAt = pollAt; } pollAt += CommunityPoll.Next(five, rnd.NextDouble()); }
-        Check(polls >= 65 && asks <= 13 && asks >= 10, "board poll: about 2 asks an hour instead of 12 (" + asks + " of " + polls + ")");
-
         // a lobby ticket given again within 10 minutes, this account's, in the first half of its life (Account.Reusable)
         Check(Account.ParseTicketReuse(null) == TimeSpan.FromMinutes(10) && Account.ParseTicketReuse("x") == TimeSpan.FromMinutes(10)
               && Account.ParseTicketReuse("0") == TimeSpan.Zero && Account.ParseTicketReuse("99999") == TimeSpan.FromHours(1), "ticket reuse: 600 s unless set, 0 = never");
         const string uid = "00000000-0000-4000-8000-000000000001";
+        var t0 = new DateTime(2026, 11, 17, 12, 0, 0, DateTimeKind.Utc);
         long issuedAt = new DateTimeOffset(t0).ToUnixTimeSeconds();
         string tk = uid + "|Alice|" + (issuedAt + 28800) + "|" + issuedAt + "|d=1001." + new string('f', 64);
         var ten = TimeSpan.FromMinutes(10);

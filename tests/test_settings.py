@@ -42,7 +42,11 @@ class SettingsFileTests(unittest.TestCase):
 
     def test_online_lobby_from_files(self):
         """Started with --online, the lobby in online_server.txt is the one the Online mode logs in
-        through, as SSBU_NET_RELAY's was when Play SSBU.bat set it."""
+        through, as SSBU_NET_RELAY's was when Play SSBU.bat set it. A fresh Lite install prefers
+        offline mode, so the launcher and core defaults must stay aligned on off/offline."""
+        self.assertIn('lines.Add("off")', (ROOT / 'OpenSmash.Core' / 'OnlineSettings.cs').read_text(encoding='utf-8'))
+        self.assertIn('("online_server.txt", "", "", "off")',
+                      (ROOT / 'OpenSmash.Launcher' / 'SettingDefaults.cs').read_text(encoding='utf-8'))
         self.assertIn('0 failed', self.build_and_run('netcfgtest'))
 
 

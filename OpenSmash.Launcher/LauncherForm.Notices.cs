@@ -43,7 +43,7 @@ namespace OpenSmash.Launcher
         }
 
         // The notice's button: a page of this launcher it names (Notices.Pages) when it has it, else its link.
-        bool NoticeOpensPage => _notice != null && _notice.Page == "ranked" && CompetitiveOn;
+        bool NoticeOpensPage => false;
         bool NoticeHasButton => _notice != null && (NoticeOpensPage || _notice.Url.Length > 0);
 
         void CloseNotice(bool open)
@@ -51,9 +51,13 @@ namespace OpenSmash.Launcher
             bool page = NoticeOpensPage;
             string url = _notice?.Url ?? "";
             _noticePrompt = false;
-            if (open && page) ShowRankedCard();   // (LauncherForm.Arena.cs: the Play page, RANKED · SSBU ARENA)
-            else if (open && url.Length > 0) OpenUrl(url);   // (already checked: https, one of our sites)
+            if (open && url.Length > 0) OpenUrl(url);   // (already checked: https, one of our sites)
             Invalidate();
+        }
+
+        static void OpenUrl(string url)
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
         }
 
         // Enter = the button when there is one, else OK; Esc = OK. The keys go nowhere else while it shows.

@@ -18,7 +18,6 @@ public sealed partial class MainWindow
     }
     async Task CheckUpdates(bool atBoot=false)
     {
-        if(!StandaloneMode.EcosystemEnabled)return;
         if(_closed||_updateBusy)return;
         _updateBusy=true;_updateStatus="checking";Surface.SetUpdateResult("checking","");
         string local="",head="",message="";int behind=0;

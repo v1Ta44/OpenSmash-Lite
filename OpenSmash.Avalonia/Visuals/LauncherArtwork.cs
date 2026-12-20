@@ -87,7 +87,6 @@ public sealed partial class ClassicSurface
                 PopFade(g, st);
             }
 
-            PaintCommunity(g, W, H);   // the right column (CommunityArtwork.cs)
         }
 
         void DrawArrow(Graphics g, Color c, float x, float cy)
@@ -195,12 +194,9 @@ public sealed partial class ClassicSurface
             if (playEnabled) AddHit("nav:play", ctaX, cy - chh / 2, cw, chh);
 
             // Section links with the red skewed underline
-            string active = _view == "play" ? "" : _view == "home" ? "nav:home" : _view is "settings" or "remap" or "rooms" ? "nav:settings" : _view == "competitive" ? "nav:competitive" : "nav:mods";
+            string active = _view == "play" ? "" : _view == "home" ? "nav:home" : _view is "settings" or "remap" or "rooms" ? "nav:settings" : "nav:mods";
             float lx = ctaX - 8 * s;
-            // (right to left: SETTINGS, COMPETITIVE - SSBU Arena's ranked, CompetitiveArtwork.cs - MODS, HOME)
-            var links = CompetitiveOn
-                ? new[] { ("nav:settings", "SETTINGS"), ("nav:competitive", "COMPETITIVE"), ("nav:mods", "MODS"), ("nav:home", "HOME") }
-                : new[] { ("nav:settings", "SETTINGS"), ("nav:mods", "MODS"), ("nav:home", "HOME") };
+            var links = new[] { ("nav:settings", "SETTINGS"), ("nav:mods", "MODS"), ("nav:home", "HOME") };
             foreach (var (id, label) in links)
             {
                 float tw = ArtworkTheme.TextWidth(g, label, cf, csp), bw = tw + 24 * s;

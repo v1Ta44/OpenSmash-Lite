@@ -38,9 +38,8 @@ typedef struct Case {
     const char *name, *server_file, *env, *args;   /* server_file NULL: none; env: NAME=value or NULL */
     const char *address, *room;                     /* what net_relay_address() and the room are; address NULL: none */
     /* the server region (net_region.c): the lobbies' answer times instead of asking them (NULL: PINGS, below),
-     * config/server_region.txt, config/server_region_auto.txt (Auto's last pick) and that file's first word afterwards,
-     * a friend's Join from Discord ("<r|a> <lobby> <code> <target>", config/discord_join.txt) */
-    const char *pings, *region, *kept, *kept_after, *join;
+     * config/server_region.txt, config/server_region_auto.txt (Auto's last pick) and that file's first word afterwards */
+    const char *pings, *region, *kept, *kept_after;
     /* direct paths (net_relay.c direct_ok): never with a lobby server unless SSBU_NET_DIRECT=1; in a private room
      * (hosting, This network) on unless the Direct connections setting, online_direct.txt, says off */
     int direct;
@@ -95,10 +94,6 @@ static const Case CASES[] = {
     {"an override wins over the region chosen", "auto\n", "SSBU_OFFICIAL_LOBBY=lobby.example:39421", "--online", "lobby.example:39421", "smash", "eu=90,na-east=20", "na-east\n", NULL, ""},
     {"an override that is a region's lobby: that server, no Auto", "auto\n", "SSBU_OFFICIAL_LOBBY=" NA_LOBBY, "--online", NA_LOBBY, "smash", NULL, "auto\n", NULL, ""},
     {"a server of the player's own: no lobby is asked, nothing kept", "smash.example:39421\n", NULL, "--online", "smash.example:39421", "smash", NULL, NULL, NULL, ""},
-    {"a friend's Join from Discord on the other region: this start plays there", "auto\n", NULL, "--online", NA_LOBBY, "smash", NULL, "eu\n", NULL, "", "r " NA_LOBBY " - 10.13.0.7"},
-    {"a friend's Join on the other region, a lobby code", "auto\n", NULL, "--online", NET_OFFICIAL_LOBBY, "abc", NULL, "na-east\n", NULL, "", "a " NET_OFFICIAL_LOBBY " abc K7Q2M"},
-    {"a friend's Join with an override: the override's server", "auto\n", "SSBU_OFFICIAL_LOBBY=lobby.example:39421", "--online", "lobby.example:39421", "smash", NULL, NULL, NULL, "", "r " NA_LOBBY " - 10.13.0.7"},
-    {"a Join for a lobby that is not official is ignored", "auto\n", NULL, "--online", NET_OFFICIAL_LOBBY, "smash", NULL, NULL, NULL, "eu", "r evil.example:39421 - 10.13.0.7"},
     /* ---- Epic Online Services, gone in 0.5.0: "eos" (the file, SSBU_NET_RELAY, an older game's Join) is the official lobby */
     {"eos in the file: the official lobby", "eos\n", NULL, "--online", NET_OFFICIAL_LOBBY, "smash"},
     {"eos and a lobby code: the official lobby, the code kept", "eos OurCode\n", NULL, "--online", NET_OFFICIAL_LOBBY, "OurCode"},
@@ -106,7 +101,6 @@ static const Case CASES[] = {
     {"SSBU_EOS_FIRST=1 means nothing now: the official lobby", "auto\n", "SSBU_EOS_FIRST=1", "--online", NET_OFFICIAL_LOBBY, "smash"},
     {"SSBU_EOS=1 and a server of the player's own: that server", "smash.example:39421\n", "SSBU_EOS=1", "--online", "smash.example:39421", "smash"},
     {"hosting a private room, eos in the file: no lobby", "eos\n", "SSBU_NET_HOST=1", "--online", NULL, "smash", .direct = 1},
-    {"an older game's Join over EOS: the official lobby, its lobby code", "auto\n", NULL, "--online", NET_OFFICIAL_LOBBY, "abc", NULL, NULL, NULL, NULL, "r eos abc 10.13.0.7"},
 };
 
 /* The child: reads the settings as the game does and writes what it found to result.txt. */
@@ -140,16 +134,16 @@ int main(int argc, char **argv) {
             fputs(t->server_file, f);
             fclose(f);
         }
-        static const char *const REGION_FILES[] = {"server_region.txt", "server_region_auto.txt", "discord_join.txt"};
-        const char *region_text[] = {t->region, t->kept, t->join};
+        static const char *const REGION_FILES[] = {"server_region.txt", "server_region_auto.txt"};
+        const char *region_text[] = {t->region, t->kept};
         snprintf(file, sizeof file, "%s\\config", dir);
         CreateDirectoryA(file, NULL);
-        for (int r = 0; r < 3; r++)
+        for (int r = 0; r < 2; r++)
             if (region_text[r]) {
                 snprintf(file, sizeof file, "%s\\config\\%s", dir, REGION_FILES[r]);
                 FILE *f = fopen(file, "wb");
                 fputs(region_text[r], f);
-                if (r == 2) fprintf(f, " %lld\n", (long long)time(NULL));
+                if (r == 1) fprintf(f, " %lld\n", (long long)time(NULL));
                 fclose(f);
             }
         if (t->direct_file) {
@@ -193,7 +187,7 @@ int main(int argc, char **argv) {
             if (k) { if (fgets(kept, sizeof kept, k)) sscanf(kept, "%31s", word); fclose(k); }
             CHECK(!strcmp(word, t->kept_after), "%s: the pick kept is '%s', wanted '%s'", t->name, word, t->kept_after);
         }
-        for (int r = 0; r < 3; r++) {
+        for (int r = 0; r < 2; r++) {
             snprintf(file, sizeof file, "%s\\config\\%s", dir, REGION_FILES[r]);
             DeleteFileA(file);
         }
