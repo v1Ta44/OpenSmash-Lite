@@ -24,7 +24,7 @@
 #include <time.h>
 
 #include "net_results.h"
-#include "net_discord_core.h"
+#include "net_results_auth.h"
 
 static uint64_t mix64(uint64_t z) {
     z += 0x9e3779b97f4a7c15ull;
@@ -64,15 +64,15 @@ static uint64_t hash40(const char *s) {   /* (the game's hash40: CRC-32 of the t
 int results_fighter_key(uint64_t ui_chara, char *out, size_t cap) {
     if (cap) out[0] = 0;
     uint64_t want = ui_chara & 0xffffffffffull;
-    for (int i = 0; discord_fighter_key_at(i); i++) {
-        const char *k = discord_fighter_key_at(i);
+    for (int i = 0; results_auth_fighter_key_at(i); i++) {
+        const char *k = results_auth_fighter_key_at(i);
         char name[48];
         snprintf(name, sizeof name, "ui_chara_%s", k);
         if (hash40(name) != want) continue;
         /* (Pyra / Mythra: the fighter chosen, "element", whichever of the two the record names - the first fight's
          * pick, a form switched in the match - so one account's points stay on one fighter, and every lobby takes
          * it: "element" is a key of every one, flame_first / light_first only of the newer) */
-        if (discord_fighter_of_key(k) == 83 && discord_fighter_key(83)) k = discord_fighter_key(83);
+        if (results_auth_fighter_of_key(k) == 83 && results_auth_fighter_key(83)) k = results_auth_fighter_key(83);
         if (strlen(k) < cap) { snprintf(out, cap, "%s", k); return 1; }
         return 0;
     }
@@ -194,12 +194,12 @@ static int send_match(const char *nsa, const char *player, const MatchPlayed *m)
     char data[1536], body[4096], head[640] = "Content-Type: application/json\r\n", ticket[400];
     if (!results_match_data(m, data, sizeof data)) return 1;
     /* (mastery: the account's ticket, as GET /gsp/me sends it - to an official lobby only, it is a credential) */
-    if (m->mastery.have && lobby_official && discord_lobby_ticket(ticket, sizeof ticket))
+    if (m->mastery.have && lobby_official && results_auth_ticket(ticket, sizeof ticket))
         snprintf(head, sizeof head, "Content-Type: application/json\r\nX-OpenSmash-Ticket: %s\r\n", ticket);
     for (int with_key = 0; with_key < 2; with_key++) {
         long long t = (long long)time(NULL);
         char sig[65], key[40] = "", *at = body;
-        discord_sign(nsa, "match", player, t, data, sig);
+        results_auth_sign(nsa, "match", player, t, data, sig);
         if (with_key) snprintf(key, sizeof key, ",\"key\":\"%s\"", nsa);
         at += snprintf(body, sizeof body, "{\"player\":\"%s\",\"t\":%lld,\"sig\":\"%s\"%s,\"data\":", player, t, sig, key);
         json_string(at, sizeof body - (size_t)(at - body) - 2, data);
@@ -268,7 +268,7 @@ static DWORD WINAPI results_thread(LPVOID arg) {
     (void)arg;
     char nsa[17], player[17];
     while (!account_nsa_hex(nsa)) Sleep(2000);
-    discord_player_id(nsa, player);
+    results_auth_player_id(nsa, player);
     int match_tries = 0;
     uint64_t match_at = 0;
     for (;;) {

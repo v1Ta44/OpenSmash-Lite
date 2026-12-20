@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../../runtime/net_discord_core.h"
+#include "../../runtime/net_results_auth.h"
 #include "../../runtime/net_results.h"
 
 /* (what net_results.c reaches outside itself; never called here) */
@@ -53,13 +53,13 @@ int main(int argc, char **argv) {
     CHECK(!results_fighter_key(0xc1ffff0000000000ull, key, sizeof key) && !key[0], "no player: no key");
     CHECK(!results_fighter_key(0xc100000edaf3c864ull, key, sizeof key) && !key[0], "another id: no key");
     int every = 1;
-    for (int i = 0; discord_fighter_key_at(i); i++) {   /* (each key's own id gives it back: the table has no two alike) */
-        const char *k = discord_fighter_key_at(i);
+    for (int i = 0; results_auth_fighter_key_at(i); i++) {   /* (each key's own id gives it back: the table has no two alike) */
+        const char *k = results_auth_fighter_key_at(i);
         char name[48]; snprintf(name, sizeof name, "ui_chara_%s", k);
         uint32_t c = 0xffffffffu; size_t len = strlen(name);
         for (size_t j = 0; j < len; j++) { c ^= (uint8_t)name[j]; for (int b = 0; b < 8; b++) c = c >> 1 ^ (0xedb88320u & (0u - (c & 1))); }
         uint64_t id = 0xc100000000000000ull | (uint64_t)len << 32 | (uint32_t)~c;
-        const char *want = discord_fighter_of_key(k) == 83 ? "element" : k;   /* (Pyra / Mythra's forms: the fighter chosen) */
+        const char *want = results_auth_fighter_of_key(k) == 83 ? "element" : k;   /* (Pyra / Mythra's forms: the fighter chosen) */
         if (!results_fighter_key(id, key, sizeof key) || strcmp(key, want)) { every = 0; printf("  %s -> %s\n", k, key); }
     }
     CHECK(every, "every key from its own id");
@@ -106,9 +106,9 @@ int main(int argc, char **argv) {
     CHECK(!results_match_data(&q, big, 300), "too small with the mastery: nothing");
     /* (the report's signature covers the data, mastery and all: its longest form still signed) */
     char sig[65];
-    discord_sign("00000000000000a1", "match", "0123456789abcdef", 1763300000, big, sig);
+    results_auth_sign("00000000000000a1", "match", "0123456789abcdef", 1763300000, big, sig);
     results_match_data(&q, big, 1536);
-    discord_sign("00000000000000a1", "match", "0123456789abcdef", 1763300000, big, sig);
+    results_auth_sign("00000000000000a1", "match", "0123456789abcdef", 1763300000, big, sig);
     CHECK(strlen(sig) == 64, "a long report is signed");
     CHECK(results_mastery_on(), "on by default");
 

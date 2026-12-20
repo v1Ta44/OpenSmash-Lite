@@ -1872,12 +1872,6 @@ function Step-Build {
                 Write-Warn 'the game folder could not be read again (see above): DLC added since the last build is not turned on yet; the game is as it was'
             }
         }
-        # (the online files beside the program - Discord's; Epic Online Services' too before 0.5.0 - on every update,
-        # built or not: a fetch that failed at the last build was otherwise never tried again, issue #389. Nothing is
-        # downloaded when they are current.)
-        if ((Invoke-Python @((Join-Path $Root 'tools\online_files.py'), (Join-Path $Root 'build'))) -ne 0) {
-            Write-Warn 'the Discord files could not be fetched (see above): no Discord sign-in in the game until they are; Play in the launcher tries again'
-        }
         return $true
     }
     if ($SkipBuild) { Write-Info 'the program, fonts, data, DLC and fighters; not the build itself (-SkipBuild)' }

@@ -1,4 +1,4 @@
-"""Standalone mode defaults must remain offline and avoid background ecosystem calls."""
+"""Lite defaults and preserved online/Mod paths."""
 from pathlib import Path
 import unittest
 
@@ -12,27 +12,29 @@ class StandaloneDefaultsTests(unittest.TestCase):
         self.assertIn('lines.Add("off")', core)
         self.assertIn('("online_server.txt", "", "", "off")', defaults)
 
-    def test_ecosystem_services_require_explicit_opt_in(self):
-        mode = (ROOT / "OpenSmash.Core" / "StandaloneMode.cs").read_text(encoding="utf-8")
-        self.assertIn('GetEnvironmentVariable("SSBU_STANDALONE_ECOSYSTEM")', mode)
-        self.assertIn('), "1", StringComparison.Ordinal)', mode)
-        for relative, marker in (
-            ("OpenSmash.Avalonia/Updates.cs", "if(!StandaloneMode.EcosystemEnabled)return;"),
-            ("OpenSmash.Avalonia/MainWindow.Discord.cs", "if(!StandaloneMode.EcosystemEnabled)return;"),
-            ("OpenSmash.Launcher/LauncherForm.Discord.cs", "if (!OpenSmash.Core.StandaloneMode.EcosystemEnabled) return;"),
-            ("OpenSmash.Launcher/LauncherForm.cs", "if (!OpenSmash.Core.StandaloneMode.EcosystemEnabled) return;"),
-        ):
-            self.assertIn(marker, (ROOT / relative).read_text(encoding="utf-8"), relative)
-        for relative in ("runtime/net_discord.c", "runtime/macos/discord.c"):
-            source = (ROOT / relative).read_text(encoding="utf-8")
-            self.assertIn('getenv("SSBU_STANDALONE_ECOSYSTEM")', source, relative)
-            self.assertIn('strcmp(standalone, "1") != 0', source, relative)
+    def test_removed_discord_runtime_is_not_in_build_startup(self):
+        for relative in ("runtime/net_discord.c", "runtime/net_discord.h", "runtime/net_discord_core.c",
+                         "runtime/net_discord_core.h", "runtime/macos/discord.c", "tools/discord_fetch.py",
+                         "tools/online_files.py"):
+            self.assertFalse((ROOT / relative).exists(), relative)
+        for relative in ("runtime/host.c", "runtime/hle_net.c", "tools/build_game.py", "tools/install_opensmash.ps1"):
+            source = (ROOT / relative).read_text(encoding="utf-8").lower()
+            self.assertNotIn("discord_start", source, relative)
+            self.assertNotIn("discord_init", source, relative)
+            self.assertNotIn("online_files.py", source, relative)
 
     def test_yuzu_and_local_network_choices_remain_available(self):
         defaults = (ROOT / "OpenSmash.Launcher" / "SettingDefaults.cs").read_text(encoding="utf-8")
         self.assertIn('"lan", OpenSmash.Core.OnlineSettings.Yuzu, "offline"', defaults)
         yuzu = (ROOT / "OpenSmash.Core" / "YuzuRoom.cs").read_text(encoding="utf-8")
         self.assertIn('"SSBU_NET_BACKEND"] = "yuzu"', yuzu)
+
+    def test_m2a_mod_pipeline_remains(self):
+        for relative in ("tools/mods.py", "tools/skyline.py", "tools/lite_presets.py",
+                         "OpenSmash.Core/LiteModPresets.cs"):
+            self.assertTrue((ROOT / relative).is_file(), relative)
+        launcher = (ROOT / "OpenSmash.Launcher" / "LauncherForm.Paint.cs").read_text(encoding="utf-8")
+        self.assertIn("ENABLE TRAINING", launcher)
 
 
 if __name__ == "__main__":

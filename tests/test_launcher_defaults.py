@@ -177,7 +177,7 @@ class LauncherDefaultsTests(unittest.TestCase):
         self.assertIn(f'OFFICIAL_LOBBY = "{public}"', read(ROOT / 'tools' / 'weblauncher' / 'discord_account.py'))
         self.assertIn(f"$PublicLobby = '{public}'", read(ROOT / 'tools' / 'launcher.ps1'))
         self.assertIn('static const char *public_lobby(void) { return net_region_lobby(); }', read(RUNTIME / 'net_relay.c'))
-        for name in ('gpu_menu.c', 'net_discord.c', 'net_relay.c'):   # (no other lobby name is a default in the game)
+        for name in ('gpu_menu.c', 'net_relay.c', 'net_results_auth.c'):   # (no other lobby name is a default in the game)
             self.assertNotRegex(read(RUNTIME / name), r'#define \w+ L?"[^"]*(duckdns|recomps\.wtf)')
         # (v0.5.0) the Avalonia launcher takes the official lobby from OpenSmash.Core.OfficialLobby too, no host of its own
         for name in ('CommunityFeed.cs', 'DiscordAccount.cs'):

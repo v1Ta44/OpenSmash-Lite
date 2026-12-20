@@ -1815,7 +1815,6 @@ u64 rt_wrap_symbol(const char *name, GuestFn *fn) {
 }
 
 #ifdef __APPLE__
-void discord_init(void);   /* (macos/discord.c) */
 #endif
 
 /* ---- loading --------------------------------------------------------------------- */
@@ -1966,7 +1965,6 @@ static void load(const char *dir) {
         exit(2);
     }
 #ifdef __APPLE__
-    discord_init();   /* (before the modules are linked: it wraps some of main's exports) */
 #endif
     for (u32 m = 0; m < module_count; m++) relocs += bind_module(m);
     printf("loaded %u modules: %u functions, %u exported symbols, %u symbol relocations; "
@@ -2645,8 +2643,6 @@ int main(int argc, char **argv) {
     rt_data_dir = dir;
     void mods_start(const char *data_dir);   /* (hle_mod_switch.c: a pending apply of the mods, the code patches' switch) */
     mods_start(dir);
-    void discord_start(void);   /* (net_discord.c: Discord's sign-in and Rich Presence, when its SDK is beside the program) */
-    discord_start();
     kernel_init();
     load(dir);
     void mod_refresh_init(void);

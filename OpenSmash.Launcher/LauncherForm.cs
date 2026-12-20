@@ -4741,19 +4741,6 @@ namespace OpenSmash.Launcher
             }
         }
 
-        // Discord's files beside the program (tools\online_files.py: nothing downloaded when
-        // they are current; Epic Online Services' too before 0.5.0, issue #389). Play puts them back. Never stops the start.
-        void EnsureOnlineFiles()
-        {
-            try
-            {
-                string script = Path.Combine(_repo, "tools", "online_files.py");
-                if (string.IsNullOrEmpty(_pythonExe) || !File.Exists(script)) return;
-                RunPython(new[] { script, GameFolder.BuildDir(_repo) }, out _);
-            }
-            catch { }
-        }
-
         async Task LaunchGameNow()
         {
             try
@@ -4764,7 +4751,6 @@ namespace OpenSmash.Launcher
                     return;
                 }
                 SetLoad("STARTING THE GAME", -1);
-                await Task.Run(EnsureOnlineFiles);
                 bool yuzuMode = _privatePlay == null && OpenSmash.Core.OnlineSettings.IsYuzu(_iniValues.GetValueOrDefault("lobby", OpenSmash.Core.OnlineSettings.Official));
                 if (yuzuMode)
                 {

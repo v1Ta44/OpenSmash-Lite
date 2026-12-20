@@ -270,28 +270,6 @@ public sealed partial class MainWindow
         Surface.InvalidateVisual();
     }
 
-    // (v0.5.0) The server region (OpenSmash.Core.ServerRegion, as the WinForms launcher's LauncherForm.Community.cs): with
-    // Auto, every region's lobby is asked at each start and the closest is kept in config/server_region_auto.txt, which
-    // the game starts from; the players online and the leaderboard are then that region's.
-    async Task RegionMeasure(string root)
-    {
-        if (OfficialLobby.Override(root) != null || ServerRegion.Setting(root) != ServerRegion.Auto) return;
-        try { await ServerRegion.Measure(root); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Net.Sockets.SocketException) { return; }
-        if (root != _communityRoot) return;
-        Surface.RegionMeasured();
-        await CommunityRefresh();
-    }
-
-    /// <summary>the region was changed in the settings: measured when Auto, and the lobby's numbers asked again</summary>
-    internal async Task RegionChanged()
-    {
-        if (_communityRoot == null || !_backgroundActions) return;
-        await RegionMeasure(_communityRoot);
-        await CommunityRefresh();
-        if (AccountMode) await AccountLoadGsp(_communityRoot);
-    }
-
     // ---- Rich Presence: the launcher's, until the game starts -------------------------------------------------------
     void PresenceStart()
     {

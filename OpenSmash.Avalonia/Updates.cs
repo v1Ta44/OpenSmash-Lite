@@ -135,7 +135,6 @@ public sealed partial class MainWindow
             if(p.Platform==DesktopPlatform.Windows)await EnsureToolsPython(force:true);
             else await RunUpdateStep(Commands.PythonSetup(p),"python_setup.log");
             stage="rebuild";await RebuildUpdatedGame();stage="online files";
-            await EnsureOnlineFiles();   // #394: OnlineFiles.cs
             restart=File.Exists(UpdateState.LauncherMarker(p))&&await DotnetSdkAvailable();
         }
         catch(Exception error){failure=error.Message;failureError=error;}

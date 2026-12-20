@@ -1326,8 +1326,6 @@ void fighter_src_module_loaded(const char *module, u64 base) { (void)module; (vo
 void skyline_note_sleep(void) {}
 int movie_preroll_skip(u64 ns) { (void)ns; return 0; }
 void rtld_module_loaded(u64 base, u64 size) { (void)base; (void)size; }
-void discord_init(void) {}
-void discord_start(void) {}
 void mods_start(const char *data_dir) { (void)data_dir; }
 void mod_refresh_init(void) {}   /* (hle_mod_refresh.c: no mods here) */
 
