@@ -4115,11 +4115,16 @@ static void net_all_gone(const char *why) {   /* (a joiner without the host: eve
     net_self_cut = 1;
     for (int p = 0; p < net_n && p < RBN_PLAYERS; p++) if (p != net_local) net_gone_mark(p, rbn_remote_newest(p), why);
 }
+/* (0.6.3, SSBU_RB_QP_END_DROP) when and at which logic frame each other game's own LEFT (its fight over) last came, in or
+ * after this game's fight: a Quickplay match both games ended at the same frame (quit_notice_qp_end) */
+static volatile double net_left_heard_ms[RBN_PLAYERS];
+static volatile u32 net_left_heard_frame[RBN_PLAYERS];
 static int net_left_take(const u8 *buf, int len) {
     RbnLeft l;
     if (!rbn_left_parse(buf, (size_t)len, &l)) return 0;
     if (l.player >= net_n || (l.player != net_local && rbl_accept(l.player) < 0)) return 1;
     if (net_local == 0) for (int k = 1; k < net_n; k++) if (k != l.player) rbl_send_to(k, buf, len);   /* (the host passes it on) */
+    if (l.player != net_local && l.player < RBN_PLAYERS) { net_left_heard_frame[l.player] = l.frame; net_left_heard_ms[l.player] = now_ms(); }
     if (!S.in_fight) {
         if (sd_holding && l.player != net_local) sd_left = 1;   /* (another game ended the match: sd_hold_frame) */
         else if (net_countdown && l.frame <= 1 && pre_hold_on()) {   /* (round 4: given up on before this game's fight began - kept for its start) */
@@ -4946,6 +4951,7 @@ int net_recent_peers(u32 *out, int max, u32 within_ms);   /* (net.h) */
 #define ONLINE_HEARD_MS 3000.0
 static int online_match;   /* (the match set up now is an Online one played with rollback) */
 static u32 online_peer_ip;   /* (the other game's address, a 1-on-1 match's: the opponent-quit notice, quit_watch) */
+static volatile double quit_room_end_ms;   /* (0.6.2: a Battle Arena rollback 1-on-1's normal fight end, no watch armed: quit_notice_room_end_drop) */
 static volatile LONG quit_gen;   /* (its watch: a new one, or this game's results over, ends the one under way) */
 static int online_lw;      /* (... and a Local Wireless room's, not a Quickplay one: online_restore) */
 static double online_agreed_ms;   /* (when its handshake agreed: the match's length for the lobby's count) */
@@ -5292,7 +5298,7 @@ static void online_forget(const char *why) {
     if (net_local >= 0 || online_match) fprintf(stderr, "[rb] online: %s: this game's number and players forgotten\n", why);
     rbl_relay_online_end();
     InterlockedIncrement(&quit_gen);   /* (a watch of the opponent-quit notice under way ends: this game's results are over) */
-    online_match = 0; online_reported = 0; online_agreed_ms = 0;
+    online_match = 0; online_reported = 0; online_agreed_ms = 0; quit_room_end_ms = 0;
     net_local = -1; net_pending = 1; online_own_pad = -1;
     hs_agreed = 0; hs_seed = 0; hs_delay_ready = 0; net_delay = online_delay_set;
     memset(hs_agreed_by, 0, sizeof hs_agreed_by); memset(hs_peer_t, 0, sizeof hs_peer_t); memset(hs_peer_t_at, 0, sizeof hs_peer_t_at);
@@ -5350,6 +5356,67 @@ static double here_quiet_until;   /* (this game's set-up left the match to the g
  * TEST switch SSBU_TEST_QUIT_AT_END=<ms> (default off): this game ends itself that long after a match's fight is over
  * (the other game of a pair is then the one the notice is for). */
 #include "quit_notice.h"
+/* QUIT_NOTICE_062 begin: the 0.6.2 rules, here and not in quit_notice.h (a changed runtime header would compile the whole
+ * runtime again on an update; tests/test_quit_notice.py builds this block with the header). */
+/* (0.6.2) Where the watch is armed at all: only a Quickplay (Online, melee mode 14) 1-on-1. In a Battle Arena (melee mode
+ * 20) and a Local Wireless room the match's own session ends a moment after the fight - both games go back to the room,
+ * whose traffic is not the match's - so both games fell silent to each other ~0.5 s after every normal end and BOTH
+ * showed "Opponent disconnected" (0.6.0 player logs, a 2-player Battle Arena: "nothing from the other game for 3.0 s,
+ * last heard 0.6 s after the fight's end" on each game, at the same match). Silence there says nothing of a quit.
+ * mode: the set-up's melee mode; room: a Local Wireless room's match. */
+#define QUIT_NOTICE_ONLINE_MELEE 14
+static int quit_notice_armed_for(int mode, int room) { return !room && mode == QUIT_NOTICE_ONLINE_MELEE; }
+
+/* (0.6.2) The silence of a fight of the game's own netcode (#686, no rollback): it must begin within this of the fight's
+ * end. Its results are not mirrored between the games, so the other game leaving its results first (its player pressed on)
+ * ended its session: a 0.6.0 Quickplay log shows the notice for a silence begun 11.5 s after the end, the other game up and
+ * this one already back on character select. A game closed at the last KO falls silent within ~0.5 s. */
+#define QUIT_NOTICE_LATE_GN_MS 5000.0
+
+/* (0.6.2) A Battle Arena's rollback 1-on-1: as the fight ends, each game's own netcode ends the match's session on its own
+ * clock (rollback ends the fight on each game at its own moment, ~a round trip apart), and the later game's station
+ * handler (13.0.5 main+0x16b3bc0: the other station left while this one's arena state is not yet 7 or 8) queues -984
+ * (-0x3d8) from main+0x16b3d18: the game's communication error, and it leaves the arena (0.6.0 logs: one game of the
+ * pair queued it 0.5 s after the fight's end and was back on the main menu 20 s after the results; the other, whose
+ * session ended first, queued nothing and stayed in the arena). Dropped (1) only from that caller, that code, within
+ * QUIT_ROOM_END_MS after such a fight's normal end (room_end > 0) and with this game's own relay link alive. */
+#define QUIT_ROOM_END_MS 10000.0
+static int quit_notice_room_end_drop(double now, double room_end, int code, int from_room_end, double link_ago) {
+    if (room_end <= 0 || !from_room_end || code != -0x3d8) return 0;
+    if (now < room_end || now - room_end > QUIT_ROOM_END_MS) return 0;
+    return link_ago >= 0 && link_ago <= QUIT_NOTICE_LINK_MS;
+}
+/* QUIT_NOTICE_062 end */
+/* QUIT_NOTICE_063 begin: the 0.6.3 rule (SSBU_RB_QP_END_DROP), here for the same reason; tests/test_quit_notice.py builds it.
+ * (0.6.3, Discord "[v0.6.2] Quickplay: Post-Match Connection Error (-989)") A Quickplay ROLLBACK 1-on-1: as the fight ends,
+ * each game asks its Online step "over" on its own clock, the earlier game's session ends first and the later game's station
+ * handler (13.0.5 main+0x16cfc0c / +0x16cfc44 / +0x16cbc9c) queues -989 (-0x3dd) 0.02-0.05 s after the fight's end, the
+ * other game up and in its results (0.6.2 player log: every rollback match, both station roles). 0.6.2's hold kept it, heard
+ * the other game ~0.5 s on and queued it: "Connection error", back to the main menu, no rematch. As Battle Arena's -984
+ * (quit_notice_room_end_drop), that error is now dropped (QUIT_HELD_DROP) when all of these hold:
+ *   - the held error would be queued now (h == QUIT_HELD_QUEUE: the other game heard after it; a SHOW / KEEP is left as is);
+ *   - rb_end: this match's watch was armed at a rollback fight's normal end (quit_watch_arm: not the game's own netcode's,
+ *     not a fight the other game was lost in, the same watch as the error's);
+ *   - that code, from the station handler (from_station), held within QUIT_QP_END_MS of the fight's end;
+ *   - the other game heard after the error (last > held_at: it is up) and this game's own relay link alive;
+ *   - the other game's own LEFT (its fight over) came in this window, at a logic frame within QUIT_QP_END_FRAMES of this
+ *     game's end frame: both games reached the same result.
+ * Its LEFT not come yet: still held (KEEP) up to QUIT_QP_LEFT_WAIT_MS after the error, then queued as in 0.6.2. A real
+ * disconnect is not touched: a silent game gets "Opponent disconnected" (the watch's SHOW, quit_notice_held), a game lost
+ * mid-fight arms no watch, and any other code, caller or time is queued as before. */
+#define QUIT_QP_END_MS 2000.0         /* (the error held at most this after the fight's end: 0.02-0.05 s in the reports) */
+#define QUIT_QP_LEFT_WAIT_MS 1500.0   /* (the other game's LEFT waited for this long after the error, the other game up) */
+#define QUIT_QP_END_FRAMES 30u        /* (the two games' end logic frames this close: the same fight's end) */
+static int quit_notice_qp_end(int h, double now, double end, double held_at, int code, int from_station, int rb_end, unsigned end_frame,
+                              double left_at, unsigned left_frame, double last, double link_ago) {
+    if (h != QUIT_HELD_QUEUE || !rb_end || end <= 0 || !from_station || code != -0x3dd) return h;
+    if (held_at < end || held_at - end > QUIT_QP_END_MS) return h;
+    if (last <= held_at || !(link_ago >= 0 && link_ago <= QUIT_NOTICE_LINK_MS)) return h;
+    unsigned d = left_frame > end_frame ? left_frame - end_frame : end_frame - left_frame;
+    if (left_at > 0 && left_at >= end - QUIT_QP_END_MS && d <= QUIT_QP_END_FRAMES) return QUIT_HELD_DROP;
+    return now - held_at < QUIT_QP_LEFT_WAIT_MS ? QUIT_HELD_KEEP : h;
+}
+/* QUIT_NOTICE_063 end */
 void menu_toast_for(const char *text, unsigned ms);   /* (gpu_menu.c) */
 double net_heard_ago(u32 ip);   /* (hle_net.c, net.h) */
 double net_link_heard_ms(void);   /* (net_relay.c, net.h) */
@@ -5357,7 +5424,10 @@ static double quit_env(const char *name, double otherwise) { const char *e = get
 static volatile LONG quit_decided;   /* (the watch under way: 0 looking, 1 decided - shown or given up) */
 static volatile LONG quit_verdict;   /* (... and how: QUIT_NOTICE_SHOW or QUIT_NOTICE_STOP) */
 static double quit_end_ms, quit_gone_end;   /* (its fight's end; that end once "Opponent disconnected" was shown, else 0) */
+static volatile LONG quit_rb_end;   /* (0.6.3: the watch armed at a rollback fight's normal end, quit_watch_arm: quit_notice_qp_end) */
+static volatile u32 quit_end_frame;  /* (... and that end's logic frame, as LEFT sends it) */
 static double quit_before_ms = 10000;   /* (the other game heard within this before the end, else it went before: 1.5 s for a fight of the game's own netcode) */
+static double quit_late_ms = 20000;     /* (the silence begun within this of the end: SSBU_QUIT_NOTICE_LATE_S; 5 s for a fight of the game's own netcode, 0.6.2) */
 static SRWLOCK quit_lock = SRWLOCK_INIT;
 /* one look (the watch's thread every 200 ms, and quit_errq_hook): QUIT_NOTICE_WAIT / SHOW / STOP; SHOW and STOP once */
 static int quit_look(LONG gen, int from_error) {
@@ -5365,7 +5435,7 @@ static int quit_look(LONG gen, int from_error) {
     u32 ip = online_peer_ip;
     double end = quit_end_ms, now = now_ms(), a = net_heard_ago(ip), b = rbl_relay_heard_ago(ip), ago = a < b ? a : b;
     double last = ago < 1e11 ? now - ago : 0, link = net_link_heard_ms();
-    int r = quit_notice_step(end, last, now, quit_env("SSBU_QUIT_NOTICE_S", 3) * 1000, quit_env("SSBU_QUIT_NOTICE_LATE_S", 20) * 1000, quit_before_ms, 60000, link);
+    int r = quit_notice_step(end, last, now, quit_env("SSBU_QUIT_NOTICE_S", 3) * 1000, quit_env("SSBU_QUIT_NOTICE_LATE_S", quit_late_ms / 1000) * 1000, quit_before_ms, 60000, link);
     if (r == QUIT_NOTICE_WAIT) return r;
     AcquireSRWLockExclusive(&quit_lock);
     int first = quit_gen == gen && !quit_decided;
@@ -5407,6 +5477,7 @@ static DWORD WINAPI quit_self(LPVOID arg) {   /* (TEST: SSBU_TEST_QUIT_AT_END) *
 #define QUIT_STATION_GONE_1 0x71016cfc0cull
 #define QUIT_STATION_GONE_2 0x71016cfc44ull
 #define QUIT_STATION_GONE_3 0x71016cbc9cull
+#define QUIT_ARENA_STATION_LEFT 0x71016b3d18ull   /* (0.6.2: 13.0.5 main+0x16b3bc0's call, -0x3d8: quit_notice_room_end_drop) */
 static GuestFn *quit_errq_orig;
 /* (10/12 night) The hold (quit_notice.h quit_notice_hold): the station handler's error that comes before the notice is
  * decided (~0.45 s after the fight's end, the other game already gone) is kept here, not queued; the game's thread looks at
@@ -5415,7 +5486,7 @@ static GuestFn *quit_errq_orig;
  * up, the other game is heard again, its own link was in doubt or no decision came in time. No wait on the game's thread:
  * a look at a count each frame while nothing is held. */
 #define QUIT_HELD_N 4
-typedef struct { u64 q, w2, w3; int code; double at; LONG gen; DWORD tid; } QuitHeld;
+typedef struct { u64 q, w2, w3, lr; int code; double at; LONG gen; DWORD tid; } QuitHeld;
 static QuitHeld quit_held_e[QUIT_HELD_N];
 static volatile LONG quit_held_n;
 static int quit_hold(Cpu *c, LONG gen, int code) {
@@ -5426,7 +5497,7 @@ static int quit_hold(Cpu *c, LONG gen, int code) {
     for (int i = 0; i < k; i++) if (quit_held_e[i].code == code && quit_held_e[i].w3 == (c->x[3] & 0xff)) dup = 1;   /* (the queue takes a code and type once) */
     if (!dup && k < QUIT_HELD_N) {
         quit_held_e[k].q = c->x[0]; quit_held_e[k].code = code; quit_held_e[k].w2 = c->x[2] & 0xff; quit_held_e[k].w3 = c->x[3] & 0xff;
-        quit_held_e[k].at = now; quit_held_e[k].gen = gen; quit_held_e[k].tid = GetCurrentThreadId();
+        quit_held_e[k].at = now; quit_held_e[k].gen = gen; quit_held_e[k].tid = GetCurrentThreadId(); quit_held_e[k].lr = c->x[30];
         quit_held_n = k + 1;
     }
     ReleaseSRWLockExclusive(&quit_lock);
@@ -5440,19 +5511,32 @@ static void quit_held_tick(Cpu *c) {   /* (the game's thread, each frame end) */
     double now = now_ms(), quiet = quit_env("SSBU_QUIT_NOTICE_S", 3) * 1000;
     u32 ip = online_peer_ip;
     double a = net_heard_ago(ip), b = rbl_relay_heard_ago(ip), ago = a < b ? a : b, last = ago < 1e11 ? now - ago : 0;
+    static int qp = -1;   /* (0.6.3 SSBU_RB_QP_END_DROP, default on; 0 = 0.6.2's hold alone) */
+    if (qp < 0) { const char *q = getenv("SSBU_RB_QP_END_DROP"); qp = !(q && *q == '0'); }
+    int p = 1 - net_local;
+    double left_at = qp && p >= 0 && p < RBN_PLAYERS ? net_left_heard_ms[p] : 0, link = qp ? net_link_heard_ms() : -1;
+    u32 left_frame = qp && p >= 0 && p < RBN_PLAYERS ? net_left_heard_frame[p] : 0;
     AcquireSRWLockExclusive(&quit_lock);
-    int n = quit_held_n, k = 0, m = 0, act[QUIT_HELD_N];
+    int n = quit_held_n, k = 0, m = 0, act[QUIT_HELD_N], qpd[QUIT_HELD_N];
     QuitHeld e[QUIT_HELD_N];
     for (int i = 0; i < n; i++) {
-        int d = quit_held_e[i].gen != quit_gen ? QUIT_NOTICE_STOP : quit_decided ? (int)quit_verdict : QUIT_NOTICE_WAIT;
-        int r = quit_notice_held(now, quit_held_e[i].at, last, d, quiet);
+        int same = quit_held_e[i].gen == quit_gen;
+        int d = !same ? QUIT_NOTICE_STOP : quit_decided ? (int)quit_verdict : QUIT_NOTICE_WAIT;
+        int r = quit_notice_held(now, quit_held_e[i].at, last, d, quiet), r0 = r;
+        if (qp) {
+            u64 lr = quit_held_e[i].lr;
+            int st = lr == QUIT_STATION_GONE_1 || lr == QUIT_STATION_GONE_2 || lr == QUIT_STATION_GONE_3;
+            r = quit_notice_qp_end(r, now, quit_end_ms, quit_held_e[i].at, quit_held_e[i].code, st, same && quit_rb_end && net_n == 2,
+                                   quit_end_frame, left_at, left_frame, last, link);
+        }
         if (r == QUIT_HELD_KEEP) quit_held_e[k++] = quit_held_e[i];
-        else { e[m] = quit_held_e[i]; act[m++] = r; }
+        else { e[m] = quit_held_e[i]; qpd[m] = r != r0; act[m++] = r; }
     }
     quit_held_n = k;
     ReleaseSRWLockExclusive(&quit_lock);
     for (int j = 0; j < m; j++) {
-        const char *why = act[j] == QUIT_HELD_DROP ? "dropped: \"Opponent disconnected\" shown (SSBU_QUIT_NOERR)" : "queued now, as the game would have (the notice given up, the other game heard again, or no decision in time)";
+        const char *why = qpd[j] ? "dropped: a Quickplay rollback match both games ended normally at the same frame (the other game up, its LEFT heard; SSBU_RB_QP_END_DROP)"
+                        : act[j] == QUIT_HELD_DROP ? "dropped: \"Opponent disconnected\" shown (SSBU_QUIT_NOERR)" : "queued now, as the game would have (the notice given up, the other game heard again, or no decision in time)";
         fprintf(stderr, "[rb] quit notice: the held error (code %d, w2 %u, w3 %u, held %.2f s, thread %lu; this thread %lu): %s\n", e[j].code, (unsigned)e[j].w2, (unsigned)e[j].w3,
                 (now - e[j].at) / 1000, (unsigned long)e[j].tid, (unsigned long)GetCurrentThreadId(), why);
         if (act[j] != QUIT_HELD_QUEUE || !quit_errq_orig) continue;
@@ -5464,6 +5548,16 @@ static void quit_held_tick(Cpu *c) {   /* (the game's thread, each frame end) */
 }
 static void quit_errq_hook(Cpu *c) {
     u64 lr = c->x[30]; int code = (int)(i32)(u32)c->x[1];
+    if (lr == QUIT_ARENA_STATION_LEFT) {   /* (0.6.2: a Battle Arena's session ended by the other game first, after a normal fight end) */
+        const char *e = getenv("SSBU_ARENA_END_NOERR");
+        double now = now_ms(), end = quit_room_end_ms, link = net_link_heard_ms();
+        if (!(e && *e == '0') && quit_notice_room_end_drop(now, end, code, 1, link)) {
+            fprintf(stderr, "[rb] arena: the game's communication error (code %d, w2 %u, w3 %u) %.2f s after the Battle Arena fight's normal end not queued: "
+                            "the other game ended the match's session first (SSBU_ARENA_END_NOERR; this game's relay answered %.0f ms ago)\n",
+                    code, (unsigned)(c->x[2] & 0xff), (unsigned)(c->x[3] & 0xff), (now - end) / 1000, link);
+            return;
+        }
+    }
     int from_end = (lr >= QUIT_FIGHT_END_LO && lr < QUIT_FIGHT_END_HI) || lr == QUIT_STATION_GONE_1 || lr == QUIT_STATION_GONE_2 || lr == QUIT_STATION_GONE_3;
     if (from_end) {
         const char *e = getenv("SSBU_QUIT_NOERR");
@@ -5496,13 +5590,26 @@ static void quit_watch_arm(void) {
     const char *e = getenv("SSBU_QUIT_NOTICE");
     if (e && *e == '0') return;
     LONG gen = InterlockedIncrement(&quit_gen);
-    AcquireSRWLockExclusive(&quit_lock); quit_decided = 0; quit_gone_end = 0; quit_end_ms = 0; quit_before_ms = 10000; ReleaseSRWLockExclusive(&quit_lock);
+    AcquireSRWLockExclusive(&quit_lock); quit_decided = 0; quit_gone_end = 0; quit_end_ms = 0; quit_before_ms = 10000; quit_late_ms = 20000; quit_rb_end = 0; ReleaseSRWLockExclusive(&quit_lock);
+    quit_room_end_ms = 0;
     int p = 1 - net_local;
     if (net_n != 2 || net_local < 0 || net_local > 1 || !online_peer_ip) return;   /* (1-on-1 only) */
     if (net_self_cut || (net_gone_after[p] && net_gone_shown[p])) {
         fprintf(stderr, "[rb] quit notice: no watch: the other game was gone before this fight's end (its box said so)\n");
         return;
     }
+    {   /* (0.6.2) Quickplay only: in a Battle Arena or a Local Wireless room both games fall silent to each other after every
+         * normal end (QUIT_NOTICE_062 quit_notice_armed_for). SSBU_QUIT_NOTICE_ROOMS=1: watched there too, as 0.6.0/0.6.1. */
+        const char *r = getenv("SSBU_QUIT_NOTICE_ROOMS");
+        if (!(r && *r == '1') && !quit_notice_armed_for(online_hdr[0], online_lw)) {
+            if (!online_lw && online_hdr[0] == ARENA_MELEE) quit_room_end_ms = now_ms();   /* (its session's end error: quit_errq_hook) */
+            fprintf(stderr, "[rb] quit notice: no watch: %s's match (the room's session, not the match's, goes on after the fight)\n",
+                    online_lw ? "a Local Wireless room" : "a Battle Arena");
+            return;
+        }
+    }
+    quit_end_frame = ld32(LOGIC_FRAME);   /* (as net_left_send, called after this, sends it: the other game's LEFT the same) */
+    quit_rb_end = 1;   /* (0.6.3: SSBU_RB_QP_END_DROP, quit_notice_qp_end) */
     quit_end_ms = now_ms();
     HANDLE h = CreateThread(NULL, 0, quit_watch, (LPVOID)(INT_PTR)gen, 0, NULL);
     if (h) CloseHandle(h);
@@ -5519,8 +5626,16 @@ static void quit_watch_arm_gn(void) {
     u32 ips[8];
     int n = net_recent_peers(ips, 8, 3000);
     LONG gen = InterlockedIncrement(&quit_gen);
-    AcquireSRWLockExclusive(&quit_lock); quit_decided = 0; quit_gone_end = 0; quit_end_ms = 0; quit_before_ms = 1500; ReleaseSRWLockExclusive(&quit_lock);
+    AcquireSRWLockExclusive(&quit_lock); quit_decided = 0; quit_gone_end = 0; quit_end_ms = 0; quit_before_ms = 1500; quit_late_ms = QUIT_NOTICE_LATE_GN_MS; quit_rb_end = 0; ReleaseSRWLockExclusive(&quit_lock);
+    quit_room_end_ms = 0;
     if (n != 1) { fprintf(stderr, "[rb] quit notice: no watch: %d other games heard at this fight's end (the game's own netcode)\n", n); return; }
+    {   const char *r = getenv("SSBU_QUIT_NOTICE_ROOMS");   /* (0.6.2: Quickplay only, as quit_watch_arm) */
+        u8 mode = ld8(MELEE_INFO);
+        if (!(r && *r == '1') && !quit_notice_armed_for(mode, 0)) {
+            fprintf(stderr, "[rb] quit notice: no watch: a match of melee mode %u (a Battle Arena's or a room's: the room goes on after the fight)\n", mode);
+            return;
+        }
+    }
     online_peer_ip = ips[0];
     quit_errq_install();   /* (SSBU_QUIT_NOERR: once; already there if this match's set-up got as far) */
     quit_end_ms = now_ms();
