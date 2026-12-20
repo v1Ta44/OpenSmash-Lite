@@ -51,6 +51,26 @@ PLUGINS = {
 }
 
 
+# A Smashline 1.x copy lacks this export required by plugins built against 2.0.
+REQUIRED_MARKS = {"libsmashline_plugin.nro": b"smashline_replace_fighter_vtable"}
+
+
+def outdated(tree):
+    """The standard plugins that run here whose file is an older release than the one pinned (REQUIRED_MARKS)."""
+    out = []
+    for name, mark in REQUIRED_MARKS.items():
+        path = os.path.join(folder(tree), name)
+        if name not in PLUGINS or PLUGINS[name][5] != "runs" or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "rb") as f:
+                if mark not in f.read():
+                    out.append(name)
+        except OSError:
+            out.append(name)
+    return out
+
+
 # plugins built for an older game version: the address map that ports each to 13.0.5 (tools/ports/)
 PORTS = {"libthe_csk_collection.nro": "the_csk_collection-6.0.1.txt"}
 

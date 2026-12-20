@@ -300,12 +300,23 @@ def recomp_line_busy(line, root):
 
 
 def fetch_plugins(tree, every, log):
+    old = set(std_plugins.outdated(tree.root))   # (0.6.2: an older release - Smashline 1.6 - fetched again too)
     for name, plugin in std_plugins.PLUGINS.items():
         if plugin[5] != "runs":
             continue
         have = os.path.exists(os.path.join(std_plugins.folder(tree.root), name))
-        if every or not have:
-            std_plugins.fetch(tree.root, name, log)
+        if name in old:
+            log(f"{name}: older release detected, fetching {plugin[0]}")
+        if every or not have or name in old:
+            try:
+                std_plugins.fetch(tree.root, name, log)
+            except SystemExit as e:   # (std_plugins.fetch says a refused download this way)
+                raise mods.Error(str(e)) from None
+            except OSError as e:
+                if name in old:
+                    raise mods.Error(f"{name} {plugin[0]} could not be downloaded ({e}). "
+                                     "Check the connection and retry the plugin update.") from None
+                raise
 
 
 def main(argv):
