@@ -788,6 +788,7 @@ namespace OpenSmash.Launcher
 
         async Task CheckUpdatesAtBootAsync()
         {
+            if (!OpenSmash.Core.StandaloneMode.EcosystemEnabled) return;
             await Task.Delay(1600);
             if (!IsDisposed) await CheckForUpdatesAsync(true);
         }

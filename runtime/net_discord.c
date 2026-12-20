@@ -562,6 +562,8 @@ static DWORD WINAPI discord_thread(LPVOID dll) {
 }
 
 void discord_start(void) {
+    const char *standalone = getenv("SSBU_STANDALONE_ECOSYSTEM");
+    if (!standalone || strcmp(standalone, "1") != 0) return;
     static LONG once;
     if (InterlockedExchange(&once, 1)) return;
     const char *e = getenv("SSBU_DISCORD");

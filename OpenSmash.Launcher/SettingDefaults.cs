@@ -29,7 +29,7 @@ namespace OpenSmash.Launcher
             ("display.ini", "", "volume", "100"),
             ("controllers.ini", "general", "keyboard_player", "1"),
             ("controllers.ini", "general", "background", "1"),
-            ("online_server.txt", "", "", "off"),      // (no file: offline; the download comes with "auto")
+            ("online_server.txt", "", "", "off"),      // (fresh standalone install)
             ("online_direct.txt", "", "", "on"),
             ("online_name.txt", "", "", ""),
             ("server_region.txt", "", "", "auto"),     // (runtime/net_region.c: the official lobby that answers soonest)

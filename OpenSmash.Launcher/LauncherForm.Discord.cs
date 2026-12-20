@@ -26,6 +26,7 @@ namespace OpenSmash.Launcher
 
         void DiscordInit()
         {
+            if (!OpenSmash.Core.StandaloneMode.EcosystemEnabled) return;
             AccountInit();   // (v0.5.0: the account replaces the Discord token when the service is set up)
             if (AccountMode) return;
             _discordHasApp = DiscordAccount.AppId(_repo) != "";

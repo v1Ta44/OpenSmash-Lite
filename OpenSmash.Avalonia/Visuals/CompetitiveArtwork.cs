@@ -16,7 +16,7 @@ public sealed partial class ClassicSurface
     readonly Dictionary<string, Bitmap?> _fighterIcons = new();
 
     /// <summary>the COMPETITIVE page is offered (OPENSMASH_MASTERY_UI=0 or OPENSMASH_ARENA_CARD=0: not)</summary>
-    internal static bool CompetitiveOn => Mastery.UiOn && Mastery.ArenaCardOn;
+    internal static bool CompetitiveOn => StandaloneMode.EcosystemEnabled && Mastery.UiOn && Mastery.ArenaCardOn;
 
     Bitmap? FighterIcon(string? fighter)
     {

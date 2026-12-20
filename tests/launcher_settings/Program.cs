@@ -1,4 +1,4 @@
-// The launcher's settings against the game's: a fresh folder shows the game's defaults and writes nothing, what the
+﻿// The launcher's settings against the game's: a fresh folder shows the game's defaults and writes nothing, what the
 // game's settings menu saved is read back and never written over, the online lobby line round-trips as the game reads
 // it; the remap page's controllers.ini sections (simulated pads: no controller is needed); the home page's lobby feed.
 using System.Net;
@@ -266,7 +266,7 @@ static partial class Tests
             Check(IniOf("net_backend") == "native" && File.ReadAllText(server).Trim() == "auto", "switching back to official lobby resets net_backend");
         }
         File.WriteAllText(server, "");   // (an online_server.txt without a line: the official lobby)
-        Check(OpenSmash.Core.OnlineSettings.EnsureLine(server) && File.ReadAllText(server).Trim() == "auto" && !OpenSmash.Core.OnlineSettings.EnsureLine(server), "an empty online_server.txt becomes the official lobby, once");
+        Check(OpenSmash.Core.OnlineSettings.EnsureLine(server) && File.ReadAllText(server).Trim() == "off" && !OpenSmash.Core.OnlineSettings.EnsureLine(server), "an empty online_server.txt becomes offline, once");
         File.WriteAllText(server, "# the player's\noff\n");
         Check(!OpenSmash.Core.OnlineSettings.EnsureLine(server) && File.ReadAllText(server) == "# the player's\noff\n", "an explicit choice (offline) is kept");
     }

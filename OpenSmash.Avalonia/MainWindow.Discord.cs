@@ -23,6 +23,7 @@ public sealed partial class MainWindow
 
     void CommunityStart()
     {
+        if(!StandaloneMode.EcosystemEnabled)return;
         if (_closed) return;
         _communityOn = true;
         var c = Surface.Community;

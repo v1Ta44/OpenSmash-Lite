@@ -29,7 +29,7 @@ namespace OpenSmash.Launcher
         readonly Dictionary<string, Image?> _fighterIcons = new();
 
         /// <summary>the COMPETITIVE page is offered (OPENSMASH_MASTERY_UI=0 or OPENSMASH_ARENA_CARD=0: not)</summary>
-        static bool CompetitiveOn => Mastery.UiOn && Mastery.ArenaCardOn;
+        static bool CompetitiveOn => OpenSmash.Core.StandaloneMode.EcosystemEnabled && Mastery.UiOn && Mastery.ArenaCardOn;
 
         async Task RankedRefresh(bool force = false)
         {

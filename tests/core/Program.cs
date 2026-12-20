@@ -805,7 +805,7 @@ static class Program
                 ServerRegion.SetSetting(reg, "na-east");
                 Check(OnlineSettings.RegionShown(reg) == "na-east" && OfficialLobby.Current(reg) == "na.lobby.opensmashultimate.com:39421", "online: North America East chosen, its lobby played on");
                 string sf = Path.Combine(reg, "config", "online_server.txt");
-                Check(OnlineSettings.EnsureLine(sf) && File.ReadAllText(sf).Trim() == "auto" && !OnlineSettings.EnsureLine(sf), "online: no lobby line, the official lobby, once");
+                Check(OnlineSettings.EnsureLine(sf) && File.ReadAllText(sf).Trim() == "off" && !OnlineSettings.EnsureLine(sf), "online: no lobby line, offline, once");
             }
             finally { try { Directory.Delete(reg, true); } catch { } }
         }

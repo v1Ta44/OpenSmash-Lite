@@ -251,6 +251,8 @@ static void *presence(void *unused) {
 
 /* (the loader, before the modules are linked) on, if discord.txt or SSBU_DISCORD names an app */
 void discord_init(void) {
+    const char *standalone = getenv("SSBU_STANDALONE_ECOSYSTEM");
+    if (!standalone || strcmp(standalone, "1") != 0) return;
     const char *env = getenv("SSBU_DISCORD");
     char line[128] = "";
     if (env) snprintf(line, sizeof line, "%s", env);

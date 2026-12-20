@@ -48,6 +48,7 @@ namespace OpenSmash.Launcher
 
         void CommunityInit()
         {
+            if (OpenSmash.Core.StandaloneMode.EcosystemEnabled == false) return;
             RegionView();
             _ = RegionMeasure();   // (in the background: the launcher does not wait for it)
             _ = CommunityRefresh();

@@ -271,7 +271,7 @@ def read_settings(root):
     if HOST == "windows":
         s["renderer"] = renderer_shown(d("renderer", "auto"), ini_value(display, "", "renderer_menu"))
     # (no line: the official lobby, the launchers' default - ensure_official_line writes it at the start)
-    s["lobby"], s["code"], s["server"] = lobby_from_line(first_line(config_file(root, "online_server.txt")) or "auto")
+    s["lobby"], s["code"], s["server"] = lobby_from_line(first_line(config_file(root, "online_server.txt")) or "off")
     launcher_ini = config_file(root, "launcher.ini")
     saved = {k: ini_value(launcher_ini, "opensmash", k) for k in ("code", "server")}
     if not s["code"] and saved["code"] and s["lobby"] != "host":
@@ -322,12 +322,12 @@ def region_choice(root):
 
 
 def ensure_official_line(root):
-    """online_server.txt without a line: the official lobby ("auto"), the launchers' default. True when written."""
+    """online_server.txt without a line: offline, the standalone default. True when written."""
     path = config_file(root, "online_server.txt")
     if first_line(path):
         return False
     try:
-        set_first_line(path, "auto")
+        set_first_line(path, "off")
         return True
     except OSError:
         return False

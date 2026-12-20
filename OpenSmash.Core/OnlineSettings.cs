@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Online settings' rules, the same in every launcher (WinForms, Avalonia; tools/weblauncher/launcher.py mirrors them):
-// - the official lobby ("auto": the server region's official lobby, relay only) is the default: an online_server.txt that
-//   is missing or has no line is made "auto" (EnsureLine). A line the player chose (offline, LAN, a private code, a server
+// - standalone mode starts offline: an online_server.txt that is missing or has no line is made "off" (EnsureLine). A line the player chose (offline, LAN, a private code, a server
 //   of one's own) is kept as it is;
 // - the official servers (the official lobby, and the private lobby: the official lobby with a code) are relay only:
 //   "Direct connections" is hidden there and written "off"; the official lobby has no lobby code and no server of one's
@@ -106,7 +105,7 @@ namespace OpenSmash.Core
             return ServerRegion.AutoPick(root).Region?.Id ?? ServerRegion.All[0].Id;
         }
 
-        /// <summary>the official lobby when online_server.txt is missing or has no line (comments kept); true when written.
+        /// <summary>offline when online_server.txt is missing or has no line (comments kept); true when written.
         /// Never throws.</summary>
         public static bool EnsureLine(string serverFile)
         {
@@ -114,7 +113,7 @@ namespace OpenSmash.Core
             {
                 var lines = File.Exists(serverFile) ? File.ReadAllLines(serverFile).ToList() : new List<string>();
                 if (lines.Any(x => x.Trim() != "" && !x.TrimStart().StartsWith("#"))) return false;
-                lines.Add(Official);
+                lines.Add("off");
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(serverFile)));
                 File.WriteAllLines(serverFile, lines);
                 return true;
