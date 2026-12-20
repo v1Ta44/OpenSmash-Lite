@@ -913,20 +913,28 @@ class ProgramHoldersTests(unittest.TestCase):
         self.assertEqual(self.plan([(10, False)], False, env={}), 'close')   # (a person at the terminal: theirs to close)
         self.assertEqual(self.plan([(10, False)], True, env={'SSBU_END_HUNG_GAME': '0'}), 'close')
 
+    def current_image(self):
+        # A Windows venv's sys.executable is the launcher. The child PID runs the base interpreter.
+        import ctypes
+        path = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetModuleFileNameW(None, path, len(path))
+        self.assertTrue(0 < length < len(path))
+        return path.value
+
     def test_no_process_of_another_path(self):
         if os.name != 'nt':
             self.skipTest('Windows')
         self.assertEqual(BUILD['windows_game_processes'](str(ROOT / 'build' / 'no-such-program.exe')), [])
-        me = BUILD['windows_game_processes'](sys.executable)   # (this Python: found, by its own path)
+        me = BUILD['windows_game_processes'](self.current_image())   # (this Python: found, by its own path)
         self.assertIn(os.getpid(), [pid for pid, _shown in me])
 
     def test_young_or_other_session_is_kept(self):
         if os.name != 'nt':
             self.skipTest('Windows')
         # (this Python: younger than a very long min_age, so kept; with min_age 0 it is listed, kept only for a window)
-        me = dict(BUILD['windows_game_processes'](sys.executable, min_age=10 ** 9))
+        me = dict(BUILD['windows_game_processes'](self.current_image(), min_age=10 ** 9))
         self.assertTrue(me[os.getpid()])
-        self.assertIn(os.getpid(), dict(BUILD['windows_game_processes'](sys.executable, min_age=0)))
+        self.assertIn(os.getpid(), dict(BUILD['windows_game_processes'](self.current_image(), min_age=0)))
 
     def test_end_process_checks_the_path(self):
         if os.name != 'nt':

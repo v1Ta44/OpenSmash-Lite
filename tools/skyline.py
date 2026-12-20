@@ -1223,7 +1223,7 @@ def build(tree, jobs, log=print, again=True):
 NOT_BUILT = ("tools/modmanager/", "tools/weblauncher/", "tools/app_window.py", "tools/linux/askpass.sh",
              "tools/dev/", "tools/mods.py", "tools/os_mods.py", "tools/progress.py", "tools/std_plugins.py",
              "tools/csk.py", "tools/miis.py", "tools/unlock_all.py", "tools/install_opensmash.ps1", "tools/install_windowsmash.ps1",
-             "tools/update.py", "tools/arc.py", "tools/prc.py", "tools/msbt.py",
+             "tools/update.py", "tools/arc.py", "tools/nro_repair.py", "tools/prc.py", "tools/msbt.py",
              "tools/skyline.py", "tools/shader_aot.py", "tools/find_python.bat")
 # (SSBU_UPDATE_GATE, on unless 0) Nor these: the commit the sources are at, which the installer's updater writes last,
 # so at EVERY update (tools/install_opensmash.ps1 Update-FromZip) - with it, an update that changed only the launcher
@@ -1271,6 +1271,11 @@ def needs_build(tree):
     why = build_commit.reason(tree, os.path.join(tree, "build", "ssbu.exe"))
     if why:
         return why
+    # Verify must rebuild when a listed fighter has lost its file.
+    import nro_repair
+    gone = nro_repair.missing(os.path.join(tree, "dump", "nro"))
+    if gone:
+        return f"dump/nro/{gone[0]}.nro is missing" + (f" (and {len(gone) - 1} more)" if len(gone) > 1 else "")
     for top in ("runtime", "tools"):
         for dp, dirs, files in os.walk(os.path.join(tree, top)):
             dirs[:] = [d for d in dirs if not d.startswith((".", "__pycache__"))]

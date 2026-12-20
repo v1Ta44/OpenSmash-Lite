@@ -423,8 +423,7 @@ def windows_compiler_problem(cc):
                     "int main(void) { printf(\"%lu %d\\n\", GetCurrentProcessId(), D3DCompile != 0); return 0; }\n")
         r = subprocess.run([clang, "/c", *cc.CFLAGS, src, "/Fo" + obj], capture_output=True, text=True)
         if not r.returncode:
-            with open(rsp, "w") as f:
-                f.write(f'"{obj}"')
+            cc.write_response_file(rsp, [obj])
             r = subprocess.run(cc.link_command(rsp, exe), capture_output=True, text=True)
         if r.returncode:
             return f"{clang} could not build a test program. {fix}\n" + (r.stdout + r.stderr)[-2000:]
@@ -840,6 +839,9 @@ def find_program(game, keys):
         if not contents and not unread:
             why.append("Copy the game's program .nca there (setup guide step 2).")
         raise Failed("\n  ".join(why))
+    problem = gamefiles.program_problem(contents, program)
+    if problem:
+        raise Failed(problem)
     title = int(program["title_id"], 16)
     log(f"  program: {gamefiles.where(program)} (title id {title:016X})")
     return program["path"], title, program, result
@@ -1712,6 +1714,11 @@ def build(a):
     run([sys.executable, os.path.join("tools", "arc.py"), "nro"],
         "Could not read the fighters from the game data (see above). Check that the game data from step 6 is "
         "the game's, with your update applied.")
+    # Verify all listed fighters before handing their files to the recompiler.
+    import nro_repair
+    still = nro_repair.fix(ROOT, log=log)
+    if still:
+        raise Failed(nro_repair.message(still))
     write_version()
 
     exe = os.path.relpath(EXE, ROOT)

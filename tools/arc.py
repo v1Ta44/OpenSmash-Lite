@@ -294,22 +294,34 @@ class Arc:
 
 
 def extract_nros(arc, out):
-    """Every module of NRO_DIR not in `out` yet (by name, or in its bases.txt) into `out`;
-    returns how many were written."""
+    """Every module of NRO_DIR whose file is not in `out` into `out`; returns how many were written.
+    (0.6.2, BFDDE6B5) A fighter listed in bases.txt whose .nro is gone (an antivirus, a disk cleaner, Windows' Storage
+    Sense in Downloads) is taken out again under its listed name, so it keeps its address: it used to be skipped for
+    being listed, and recomp.py then stopped on the missing file at every update and every repair."""
     manifest = os.path.join(out, "bases.txt")
-    known = {l.split()[0] for l in open(manifest)} if os.path.exists(manifest) else set()
+    known = set()
+    if os.path.isfile(manifest):
+        with open(manifest, encoding="utf-8") as f:
+            known = {line.split()[0] for line in f if line.split()}
     os.makedirs(out, exist_ok=True)
     n = 0
     for name in NRO_NAMES:
         module = "lua2cpp_" + name
-        if module in known or os.path.exists(os.path.join(out, module + ".nro")):
+        path = os.path.join(out, module + ".nro")
+        if os.path.isfile(path) and os.path.getsize(path):
             continue
         data = arc.get(NRO_DIR + module + ".nro")
         if data is None:
             continue                              # a fighter newer than this data.arc
-        with open(os.path.join(out, module + ".nro"), "wb") as f:
-            f.write(data)
-        print(f"  {module}.nro ({len(data)})")
+        tmp = path + ".tmp"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        print(f"  {module}.nro ({len(data)})" + (" (was missing: taken out again)" if module in known else ""))
         n += 1
     return n
 

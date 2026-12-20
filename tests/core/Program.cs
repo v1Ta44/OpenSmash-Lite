@@ -153,6 +153,12 @@ static class Program
             Check(FileCheck.Repairs(bad).SequenceEqual(new[] { FileRepair.Build }) && FileCheck.RemoveBroken(root, bad) == 0, "file check: the build step repairs it, nothing to remove");
             Put("dump/nro/lua2cpp_mario.nro", "a fighter's module");
             Check(FileCheck.Check(root).Count == 0, "file check: made again with the same size: whole");
+            // (0.6.2, BFDDE6B5) fighters bases.txt lists without their file: each said, the build step repairs them
+            Put("dump/nro/bases.txt", "lua2cpp_mario 7200000000 7200100000 aa\nlua2cpp_bayonetta 7200100000 7200200000 bb\nsmashline_x 7200200000 7200300000 cc\n");
+            bad = FileCheck.Check(root);
+            Check(bad.Count == 1 && bad.All(p => p.Repair == FileRepair.Build) && bad.Any(p => p.Area == "Fighters" && p.Path == "dump/nro/lua2cpp_bayonetta.nro")
+                  && FileCheck.RemoveBroken(root, bad) == 0, "file check: listed modules without their file: " + FileCheck.Report(bad));
+            File.Delete(Path.Combine(root, "dump", "nro", "bases.txt"));
             // a file cut short without being newer than the list: broken, removed before the repair
             string patch = Path.Combine(root, "dump", "modules", "romfs_patch.bin");
             File.WriteAllText(patch, "cut");

@@ -1297,6 +1297,7 @@ int rbl_has_peer(int p);
  * waits for (the game window's title, and build\rollback_status.txt, which the Host/Join window shows, on top) and
  * keep the freeze watchdog quiet (a known wait, not a hang). NULL: the wait is over. */
 void watchdog_present(void);    /* debug_watchdog.c */
+void watchdog_pause(int on);    /* debug_watchdog.c */
 void gfx_set_status(const char *text);   /* gpu_d3d11.c */
 static void net_wait_say(const char *what) {
     static double last; static int shown;
@@ -3258,8 +3259,15 @@ static u64 tag_list[2]; static int tag_lists, tag_slots;   /* (the copies' first
 static struct { u64 at; u8 *was; } tag_kept[2 * RBN_PLAYERS]; static int tag_nkept;
 static u32 tag_mine_slot;                  /* (this game's player's tag: its slot + 1 here) */
 static u32 tag_given[RBN_PLAYERS];         /* (each player's panel + 0x214 this set-up, once worked out) */
-static int tag_slot_ok(u64 a) {
-    if (!readable(a, RBN_TAG_BYTES)) return 0;
+static int tag_slot_looks(u64 a);
+static int tag_slot_ok(u64 a) { return readable(a, RBN_TAG_BYTES) && tag_slot_looks(a); }
+/* (0.6.3) tag_find's search, inside a run it has already asked about ([lo, hi), committed and readable): the slot's
+ * looks alone, without one more VirtualQuery per slot (some 5 ms each over write-watched areas: a list's walk back and
+ * count asked ~120 of them). The same answer: the run's own query is stricter than readable()'s. */
+static int tag_slot_ok_in(u64 a, u64 lo, u64 hi) {
+    return a >= lo && a + RBN_TAG_BYTES <= hi && a + RBN_TAG_BYTES > a ? tag_slot_looks(a) : tag_slot_ok(a);
+}
+static int tag_slot_looks(u64 a) {
     u32 used = ld32(a), hash = ld32(a + 4), len = ld32(a + 8);
     /* (every slot, used or not, holds a control layout at + 0x24 - the default one when empty: blank memory doesn't) */
     int controls = 0;
@@ -3339,6 +3347,11 @@ static void tag_find(void) {
     u32 nr = kernel_rb_regions(reg, 16384); if (nr > 16384) nr = 16384;
     static const u8 head[12] = {0, 0, 0, 0, 0xc5, 0x9d, 0x1c, 0x81, 0, 0, 0, 0};
     double t0 = now_ms();
+    /* (0.6.3) The search takes 0.1-20 s on players' PCs (0.6.2: in 87 of 146 freeze reports, 75 PCs, the game's thread
+     * was here, the first online set-up of a session): a known wait, not a freeze - no freeze report and minidump
+     * written in the middle of it. SSBU_RB_TAG_WATCHDOG=1: watched as before. */
+    int wd_paused = !(getenv("SSBU_RB_TAG_WATCHDOG") && atoi(getenv("SSBU_RB_TAG_WATCHDOG")) == 1);
+    if (wd_paused) watchdog_pause(1);
     for (u32 r = 0; r < nr && nseen < 2; r++)
         for (u64 a = reg[r][0], end = reg[r][0] + reg[r][1]; a < end && nseen < 2;) {
             MEMORY_BASIC_INFORMATION mi;
@@ -3351,11 +3364,11 @@ static void tag_find(void) {
                 q = memchr(q, 0xc5, (size_t)(he - q));
                 if (!q || q + 8 > he) break;
                 if (memcmp(q - 4, head, 12)) continue;
-                u64 s = H2G(q - 4);
-                if (((s - H2G(lo)) & 3) || !tag_slot_ok(s)) continue;
-                while (s >= TAG_STRIDE && tag_slot_ok(s - TAG_STRIDE)) s -= TAG_STRIDE;
+                u64 s = H2G(q - 4), rlo = H2G(lo), rhi = run_end;
+                if (((s - rlo) & 3) || !tag_slot_ok_in(s, rlo, rhi)) continue;
+                while (s >= TAG_STRIDE && tag_slot_ok_in(s - TAG_STRIDE, rlo, rhi)) s -= TAG_STRIDE;
                 int n = 0;
-                while (n < TAG_MAX_SLOTS && tag_slot_ok(s + TAG_STRIDE * (u64)n)) n++;
+                while (n < TAG_MAX_SLOTS && tag_slot_ok_in(s + TAG_STRIDE * (u64)n, rlo, rhi)) n++;
                 /* (always 60 slots, and the list's end is sure: the no-name slot just before it can pass for an empty one - its
                  * first word is whatever the save holds - which would put every tag's number one off) */
                 if (n > TAG_SLOTS) { s += TAG_STRIDE * (u64)(n - TAG_SLOTS); n = TAG_SLOTS; }
@@ -3373,11 +3386,13 @@ static void tag_find(void) {
             u64 other = tag_line_up(seen[i], game);
             if (other) tag_list[tag_lists++] = other;
         }
+        if (wd_paused) { watchdog_pause(0); wd_paused = 0; }
         fprintf(stderr, "[rb] name tags: the game's list at %#llx (%d slots after its no-name controls, %d of the 61 with a control layout; "
                 "its flags %04x); the search found %d (%#llx, %#llx, %d slots): %d copies used (%#llx, %#llx), in %.0f ms\n",
                 (unsigned long long)game, TAG_SLOTS, layouts, flags, nseen, (unsigned long long)seen[0],
                 (unsigned long long)seen[1], seen_slots, tag_lists, (unsigned long long)tag_list[0], (unsigned long long)tag_list[1], now_ms() - t0);
     } else {
+        if (wd_paused) { watchdog_pause(0); wd_paused = 0; }
         for (int i = 0; i < nseen; i++) tag_list[i] = seen[i];
         tag_lists = nseen; tag_slots = seen_slots;
         fprintf(stderr, "[rb] name tags: %d copies of the list found (%#llx, %#llx), %d slots, in %.0f ms (the game's own list not readable)\n", tag_lists,
@@ -5677,8 +5692,18 @@ static void record_after(Cpu *c, const u64 args[8], void *ctx) {
         }
 }
 /* (FRAME_HOOK_RECORD's before: the game's builder runs next, on the panel as left here) */
+void watchdog_note(const char *what);   /* (debug_watchdog.c: named in a freeze report; NULL clears) */
+static void record_before_steps(Cpu *c);
+/* (0.6.2) The freeze after an online match's results (crash review 15/12, family G4: 15 of 23 reports with the game's thread
+ * in main+0x178e200, the match set-up, which calls the record builder, then in a wait of the runtime's): each step of this
+ * hook named for the watchdog, so a freeze report says which one waits. */
 static void record_before(Cpu *c, const u64 args[8], void *ctx) {
     (void)args; (void)ctx;
+    watchdog_note("rollback: the record builder's hook (record_before)");
+    record_before_steps(c);
+    watchdog_note(NULL);
+}
+static void record_before_steps(Cpu *c) {
     int idx = (int)c->x[1];
     u64 st = c->x[0];
     record_caller = c->x[30];
@@ -5694,11 +5719,13 @@ static void record_before(Cpu *c, const u64 args[8], void *ctx) {
             fp = ld64(fp);
         }
         fprintf(stderr, "[rb] record build: player 1's, called from %s\n", chain);
-        if (c->x[30] == MATCH_SETUP_CALLER) { void ra_set_up(void); ra_set_up(); }   /* (run-ahead: its first save's copy in the loading) */
+        if (c->x[30] == MATCH_SETUP_CALLER) { void ra_set_up(void); watchdog_note("rollback: record_before -> ra_set_up"); ra_set_up(); }   /* (run-ahead: its first save's copy in the loading) */
         if (net_mode == 2) {
             if (sd_holding && c->x[30] == MATCH_SETUP_CALLER) sd_hold_end("a new match is set up");
             net_armed = c->x[30] == MATCH_SETUP_CALLER;
+            watchdog_note("rollback: record_before -> online_setup (the other game's rollback, up to 15-45 s)");
             if (net_online) net_armed = net_armed && online_setup(st);   /* (Online mode: only its own matches, agreed) */
+            watchdog_note("rollback: record_before (after online_setup)");
             if (net_armed && fight_flag()) { net_leftover = 1; fprintf(stderr, "[rb] net mode: the controls screen's fight flag is still set: the fight starts once the game sets it anew\n"); }
             if (!net_armed) fprintf(stderr, "[rb] net mode: not a match's set-up (another screen builds records: controls?): no wait, played here alone\n");
         }
@@ -5708,9 +5735,13 @@ static void record_before(Cpu *c, const u64 args[8], void *ctx) {
         InterlockedExchange64(&own_reads, 0); InterlockedExchange64(&own_live, 0); own_first = 0;   /* (this match's own input counted anew) */
         tag_restore("a new set-up");
         memset(tag_given, 0, sizeof tag_given);
+        watchdog_note("rollback: record_before -> net_hello_wait (the seed, up to 10 min)");
         net_hello_wait();
+        watchdog_note("rollback: record_before -> net_seed_global");
         net_seed_global("match set-up");
+        watchdog_note("rollback: record_before -> net_rules_setup (the host's rules, up to 10 min)");
         net_rules_setup(st);   /* (streamlining 2: the host's rules on every game) */
+        watchdog_note("rollback: record_before (after the rules)");
         if (online_match) { memcpy(online_hdr_rb, P(u8, MELEE_INFO), ONLINE_HDR); online_hdr_rb_have = 1; }   /* (online_restore) */
         net_countdown = 1;
         net_pre_reset();       /* (the GO! freeze: a new set-up's loading watched again) */
@@ -5786,6 +5817,7 @@ static void record_before(Cpu *c, const u64 args[8], void *ctx) {
         } else {   /* the other player: its game's choice, waited for */
             if (!ch_have_peer[idx]) {
                 fprintf(stderr, "[rb] handshake: waiting for player %d's choice from its game\n", idx + 1);
+                watchdog_note("rollback: record_before -> the other player's choice (up to 10 min)");
                 double t0 = now_ms();
                 while (!ch_have_peer[idx] && now_ms() - t0 < 600000) { net_hello(1); net_choice_send(1); net_wait_say("Waiting for the others to pick their fighters..."); Sleep(16); }   /* (ours asks for theirs) */
                 net_wait_say(NULL);

@@ -28,8 +28,10 @@
 const char *config_path(enum ConfigFile file) { (void)file; return "display.ini"; }   /* (SSBU_DISPLAY names the test's) */
 void *gfx_window_handle(void) { return NULL; }
 void *gfx_display_output(void) { return NULL; }
-int game_fight_on(void) { return 0; }
-int net_match_now(void) { return 0; }
+static int fight, online, menu;
+int game_fight_on(void) { return fight; }
+int net_match_now(void) { return online; }
+int menu_is_open(void) { return menu; }
 u64 rt_now_ns(void) { return 0; }
 
 int main(int argc, char **argv) {
@@ -41,6 +43,9 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[i], "shape") && i + 2 < argc) {
             printf("shape %s %s -> %.3f\n", argv[i + 1], argv[i + 2], shape_for(argv[i + 1], (float)atof(argv[i + 2])));
             i += 2;
+        } else if (!strcmp(argv[i], "fps") && i + 3 < argc) {
+            fight = atoi(argv[++i]); online = atoi(argv[++i]); menu = atoi(argv[++i]);
+            printf("%d\n", 60 * display_refresh_mult());
         } else if (!strcmp(argv[i], "settings")) {
             load();
             printf("settings window %d size %dx%d pacing %d latency %d cursor %d overlay %d scale %g renderer %s aspect %s view %d uw_online %d timer %d gpu %s\n",
