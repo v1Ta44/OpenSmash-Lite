@@ -33,14 +33,15 @@ ZIP SHA-256 为 `edf1ca8fdf479feb801e6afacc3abf440e05263af9f5d872d0d16978fb6590d
 
 | 范围 | 通过 | 跳过 | 失败 |
 | --- | ---: | ---: | ---: |
-| 相关 Python 回归（含 M2-A） | 477 | 20 | 0 |
-| M2-A 自包含 Python | 13 | 0 | 0 |
-| OpenSmash.Core | 656 | 0 | 0 |
+| M2-B 精简 Python 套件 | 84 | 4 | 0 |
+| OpenSmash.Core | 629 | 0 | 0 |
 | Launcher Yuzu UI | 31 | 0 | 0 |
 | Windows runtime 编译、链接和 `--game-dll` | 通过 | - | 0 |
 
 未进行真实游戏启动、训练场实操、真实 hook 命中或 SDL3 手柄验证。
 
-### M2-B
+### M2-B 已完成
 
-下一轮单独处理 Discord、社区、新闻、排位卡片、HDR 商店等非联机生态 UI/代码清理。全部 online、rollback、NEX、中继、区域、Yuzu 房间 UI 和 `SSBU_RB=0` 保持不变。
+已删除社区动态、Discord 账号/状态、竞技和排位页面、在线人数/社区轮询、旧 Standalone 生态开关及对应 UI/测试。保留 `tools/ladder.py` 编译依赖、`tools/weblauncher/` 跨平台启动依赖、全部 online/rollback/NEX/relay/region/Yuzu/HostJoin 文件、M2-A Mod/训练场管线和 `LICENSE`、`NOTICE.md`。
+
+剩余风险是实机验证。真实 SSBU dump、训练场启动、hook 命中、网络大厅实连和 SDL3 手柄尚未在本轮运行。

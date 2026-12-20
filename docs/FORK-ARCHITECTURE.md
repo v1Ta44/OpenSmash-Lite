@@ -45,12 +45,14 @@ ZIP 内三个插件的 SHA-256 如下。
 
 ## 联机和 M2-B 边界
 
-所有 online、rollback、NEX、中继、区域、Yuzu 房间 UI、`SSBU_RB=0`、M1 离线默认、`LICENSE` 和 `NOTICE.md` 均保留。Discord、社区、新闻、排位卡片和 HDR 商店等非联机生态清理留到 M2-B。
+M2-B 删除了社区动态、Discord 账号和状态、竞技/排位页面、在线人数/社区轮询、旧 Standalone 生态开关，以及对应的 Avalonia、WinForms 和测试文件。`tools/ladder.py` 不能删除，它仍是编译梯子并被 `tests/test_compile_ladder.py`、`test_compile_crash.py` 和 `test_build_progress.py` 使用。`tools/weblauncher/` 也保留，它仍被跨平台启动脚本、安装器、区域同步和启动器默认测试依赖。
+
+刻意保留全部 `runtime/net_*`、`runtime/hle_net.c`、`runtime/hle_online*.c`、`runtime/hle_rb_*`、`OnlineSettings.cs`、`YuzuRoom.cs`、区域选择文件、Host/Join 和 Yuzu UI、`tools/update.py`，以及 M2-A 的 `tools/mods.py`、`tools/skyline.py`、`tools/lite_presets.py`、`LiteModPresets.cs` 和 `ENABLE TRAINING`。GPL-3.0 `LICENSE` 与 `NOTICE.md` 也保留。
 
 ## 验证
 
-Python 使用 Ultimate 仓库的 `.venv\Scripts\python.exe -B`，但没有写入 Ultimate。已完成 相关 Python 回归（含本轮测试）477 passed、20 skipped。Core 测试 656 passed，Launcher Yuzu UI 31 checks passed。Windows UCRT64 clang-cl、MSVC 14.42 和 Windows SDK 10.0.22621.0 下 runtime 普通编译和 `--game-dll` 均通过。真实 SSBU dump、训练场启动、hook 命中和 SDL3 手柄仍待实机验证。
+Python 使用 Ultimate 仓库的 `.venv\Scripts\python.exe -B`，但没有写入 Ultimate。本轮精简 Python 套件 84 tests，OK，4 skipped。Core 测试 629 passed，Launcher Yuzu UI 31 checks passed。三项 Release 构建均通过，Launcher 有既有 `WindowsBase` 版本冲突警告但 0 错误。Windows UCRT64 clang-cl、MSVC 14.42 和 Windows SDK 10.0.22621.0 下 runtime 普通编译通过，`--game-dll` 编译并加载通过，绑定 480 个 runtime 函数。真实 SSBU dump、训练场启动、hook 命中和 SDL3 手柄仍待实机验证。
 
-# M2-B 计划
+# M2-B 结果
 
-单独清理非联机生态 UI 和代码，继续保留所有联机实现、Yuzu 房间契约和离线默认。
+非联机生态清理已完成，联机实现、Yuzu 房间契约、Mod/训练场功能和离线首选默认保持不变。
