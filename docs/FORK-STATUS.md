@@ -62,3 +62,70 @@ patch main+0x184dcc8, expected bytes 390be39f, replacement d503201f
 ## 提交与隔离
 
 本轮没有改动游戏运行时代码或测试源码。所有运行输入和生成物留在 Lite 的 gitignored 目录。Ultimate 与 `D:\yuzu\` 只作为只读来源使用。本地提交不推送。
+
+## 2026-12-21 Lite bottom rebuild acceptance
+
+This section supersedes the earlier historical pre-rebuild status above.
+
+The Lite bottom was rebuilt once with `OPENSMASH_ALLOW_MOD_RELINK=1` and
+`--allow-relink`. The resulting `build/ssbu.exe` is a Lite build.
+
+- Size: `1092345856` bytes
+- Last write: `2026-12-21 00:43:31`
+- SHA-256: `9B8E99483E6AA829B0942DF812C65D564610AC206A26C28218E3F36A7D53E36A`
+- Build commit: `702a736565407d40af85836ff5fac6dfb4247bde`
+- Ultimate reference SHA was `A83FADF84F7CCEAB48667FDD7B7953FCA134B1473AF5D3313D587B5FFDE57CA9`
+
+The seven generated plugin DLLs under `build/plugins` are `nro_hook.dll`,
+`param_hook.dll`, `arcropolis.dll`, `one_slot_eff.dll`, `smashline.dll`,
+`the_csk_collection.dll`, and `training_modpack.dll`. The runtime load lists
+keep the standard built-in plugins in `dump/skyline/plugins.txt`; the dynamic
+DLL list `dump/skyline/plugin_dlls.txt` contains `param_hook.dll` and
+`training_modpack.dll`.
+
+With `OPENSMASH_ALLOW_MOD_RELINK` unset and no `--allow-relink`, the following
+operations all returned zero and did not change the executable SHA-256, size,
+or last-write time. Each row is `operation | SHA-256 | bytes | last write`.
+
+| Operation | SHA-256 | Bytes | Last write |
+| --- | --- | ---: | --- |
+| Baseline | `9B8E99483E6AA829B0942DF812C65D564610AC206A26C28218E3F36A7D53E36A` | 1092345856 | 2026-12-21 00:43:31 |
+| `lite_presets.py disable training` | same as baseline | 1092345856 | 2026-12-21 00:43:31 |
+| `lite_presets.py enable training` | same as baseline | 1092345856 | 2026-12-21 00:43:31 |
+| `lite_presets.py prepare training` | same as baseline | 1092345856 | 2026-12-21 00:43:31 |
+| `mods.py apply --tree D:\\opensmash\\OpenSmash-Lite` | same as baseline | 1092345856 | 2026-12-21 00:43:31 |
+
+Training Modpack v7.1.1, core dependencies, and the Chinese skin mod remained
+enabled. `online_server.txt` is `off`.
+
+`dump/skyline/probe.log` records successful load and `main returned` for
+`nro_hook`, `param_hook`, `arcropolis`, `one_slot_eff`, `smashline`,
+`the_csk_collection`, and `training_modpack`, followed by
+`[skyline] probe done (60 s after the plugins loaded)`. No additional runtime
+hook target was reported by the probe. The log still contains non-fatal
+environment notices for optional Arcropolis hash/config files, missing optional
+stage narration resources, Training Modpack's update check, and the absent
+Vulkan shader translator. None caused a plugin load failure or process crash.
+
+The offline launch used `build/ssbu.exe dump/modules --status 30 --online`,
+with `online_server.txt` set to `off`. Output was redirected to
+`dump/offline-launch.stdout.log` and `dump/offline-launch.stderr.log`, then the
+process was closed after about 15 seconds. The captured output includes the
+Lite build commit, RomFS initialization, HLE initialization, all seven plugin
+loads, NRO hook installation, and the first display present at 9.19 seconds.
+No Discord or community-service error was observed. Non-fatal notices for
+optional files and the missing Vulkan shader translator are listed above.
+The probe/launcher recorded the built commit as `702a736565407d40af85836ff5fac6dfb4247bde`.
+The final source commit is newer because it records the acceptance report and
+the host-side `missing_targets()` forwarder-check correction. The executable
+still has the SHA-256 and timestamp recorded above. Startup prints the expected
+commit-mismatch notice because the current source commit is newer than the
+embedded build marker. After the final commit, both `tools/build_commit.py` and
+`tools/skyline.py uptodate --tree D:\\opensmash\\OpenSmash-Lite` reported that
+no build is needed for the current source because the recorded build inputs
+match. No `ssbu.exe` or `OpenSmash.exe` process remains.
+
+The implementation fix in `tools/skyline.py` makes `missing_targets()` detect
+generated native HLE and HLE_WRAP forwarders in partitioned `g*.c` files.
+`tests/test_lite_pipeline.py` adds regression coverage for those forwarders.
+The focused regression suite passed: 22 tests, `OK`.

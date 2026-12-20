@@ -439,6 +439,19 @@ def missing_targets(tree, include_seed=False, extra=None):
                 if mod in bases and table.is_file():
                     have.update((mod, int(a, 16) - bases[mod]) for a in re.findall(
                         r"GuestFn f_([0-9a-fA-F]+)_orig;", table.read_text(encoding="utf-8")))
+                # A generated function hook can be covered by a native HLE or HLE_WRAP
+                # forwarder. Those definitions live in a partitioned g*.c file, so they
+                # are not necessarily declared with `_orig` in g_module.c.
+                if mod in bases:
+                    for source in folder.glob("g*.c"):
+                        try:
+                            text = source.read_text(encoding="utf-8")
+                        except OSError:
+                            continue
+                        for address in re.findall(r"void f_([0-9a-fA-F]+)\(Cpu \*c\) \{ (?:hle|hle_wrap)_", text):
+                            value = int(address, 16) - bases[mod]
+                            if value >= 0:
+                                have.add((mod, value))
             elif compiled:
                 have.update((mod, int(x, 16), old, new) for x, old, new in
                             (line.split() for line in lines(folder / "plugin_patches.txt") if line.strip()))

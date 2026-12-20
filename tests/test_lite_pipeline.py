@@ -68,6 +68,14 @@ class Pipeline(unittest.TestCase):
         self.put("build/main/inline_hooks.txt", b"abc4\n")
         self.assertEqual(skyline.missing_targets(self.root), [])
 
+    def test_existing_build_can_cover_native_forwarder_hooks(self):
+        self.put("dump/skyline/hooks.txt", b"main abc0\nsdk abc0\n")
+        self.put("build/main/g_module.c")
+        self.put("build/sdk/g_module.c")
+        self.put("build/main/g0000.c", b"void f_710000abc0(Cpu *c) { hle_wrap_710000abc0(c); }\n")
+        self.put("build/sdk/g0000.c", b"void f_710900abc0(Cpu *c) { hle_native(c); }\n")
+        self.assertEqual(skyline.missing_targets(self.root), [])
+
     def test_install_and_enable_check_before_state_changes(self):
         self.put("dump/skyline/hooks.txt", b"main abc0\n")
         self.put("pack/plugin.nro", nro())
