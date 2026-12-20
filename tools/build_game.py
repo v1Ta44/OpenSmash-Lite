@@ -1254,7 +1254,13 @@ def build_is_current(dll=False):
         inputs += [os.path.join(TOOLS, "mac", n) for n in os.listdir(os.path.join(TOOLS, "mac")) if n.endswith((".py", ".m"))]
     inputs += [os.path.join(EXEFS, n) for n in os.listdir(EXEFS)]
     nro = os.path.join(DUMP, "nro")
-    inputs += [os.path.join(nro, n) for n in os.listdir(nro) if n.endswith(".nro")] if os.path.isdir(nro) else []
+    if os.path.isdir(nro):
+        import skyline
+        # Windows loads translated mod DLLs separately. A new mod is not a game input.
+        dynamic = set() if LINUX or MACOS else {
+            r["module"] + ".nro" for r in skyline.load_record(skyline.Paths(ROOT)).values()
+            if not r.get("mod", "").startswith("(standard) ") or skyline.dll_current(ROOT, r["module"])}
+        inputs += [os.path.join(nro, n) for n in os.listdir(nro) if n.endswith(".nro") and n not in dynamic]
     newest = max(os.path.getmtime(p) for p in inputs if os.path.isfile(p))
     if not (os.path.getmtime(EXE) > newest and (not dll or os.path.getmtime(library) > newest)):
         return False
@@ -1735,6 +1741,12 @@ def build(a):
     if build_is_current(dll):
         log(f"  {exe} is newer than everything it is built from: nothing to do (delete it to build again)")
     else:
+        if os.path.isfile(EXE) and not getattr(a, "allow_relink", False):
+            import skyline
+            try:
+                skyline.guard(ROOT, include_seed=getattr(a, "std_plugins", False))
+            except skyline.RelinkRequired as e:
+                raise Failed(str(e)) from None
         if in_use(EXE):
             free_program(EXE, exe)
         if dll and in_use(game_library()):   # (the game's library: held the same way - an antivirus, a game not ended)
@@ -1868,6 +1880,7 @@ def main():
     ap.add_argument("--game-dll", action="store_true",
                     help="link the game's modules into a library of their own beside the program, which the program "
                          "loads at start, rather than into the program (tools/game_dll.py)")
+    ap.add_argument("--allow-relink", action="store_true", help="allow rebuilding game modules for new mod hooks")
     ap.add_argument("--std-plugins", action="store_true",
                     help="fetch and list the standard Skyline plugins before the build, so the game's C is written once "
                          "(the installer's way; SSBU_PLUGINS_FIRST=0 turns it off)")
@@ -1877,6 +1890,8 @@ def main():
     ap.add_argument("--check-ready", action="store_true",
                     help="only say (exit status 0) whether steps 3 to 8 are done, so that no game files are needed")
     a = ap.parse_args()
+    if a.allow_relink:
+        os.environ["OPENSMASH_ALLOW_MOD_RELINK"] = "1"
     global NO_INPUT
     NO_INPUT = a.no_input
     saving = save_disk_apply()

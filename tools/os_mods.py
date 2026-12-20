@@ -79,6 +79,8 @@ def set_switches(tree, names, on):
             continue
         if name not in state["mods"]:
             raise mods.Error(f"no mod called {name}")
+        if on:
+            mods.check_code(tree, os.path.join(tree.mods, name))
         changed |= bool(state["mods"][name].get("enabled")) != bool(on)
         state["mods"][name]["enabled"] = bool(on)
     tree.save(state)
@@ -404,8 +406,7 @@ def main(argv):
             fetch_plugins(tree, "--again" in argv, log)
             return result(True)
         if cmd == "refresh":
-            skyline.sync(tree.root, log, skyline.build_jobs())
-            skyline.cache_mod_plugins(tree.root, skyline.build_jobs(), log)
+            skyline.prepare(tree.root, skyline.build_jobs(), log)
             skyline.probe_and_apply(tree.root, log)
             return result(True)
         if cmd == "build":

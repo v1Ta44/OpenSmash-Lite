@@ -1205,7 +1205,7 @@ def build(path, outdir, jobs, per_file, imports=None):
 def plugin_modules():
     """The module names of every Skyline plugin placed (tools/skyline.py's record, dump/skyline/plugins.json)."""
     try:
-        with open(os.path.join(ROOT, "dump", "skyline", "plugins.json"), encoding="utf-8") as f:
+        with open(os.path.join(TREE, "dump", "skyline", "plugins.json"), encoding="utf-8") as f:
             return {r["module"] for r in json.load(f).values()}
     except (OSError, ValueError):
         return set()
@@ -1214,7 +1214,7 @@ def plugin_modules():
 def standard_plugins():
     """The module names of the standard plugins (tools/skyline.py's record, dump/skyline/plugins.json)."""
     try:
-        with open(os.path.join(ROOT, "dump", "skyline", "plugins.json"), encoding="utf-8") as f:
+        with open(os.path.join(TREE, "dump", "skyline", "plugins.json"), encoding="utf-8") as f:
             record = json.load(f)
     except (OSError, ValueError):
         return set()
@@ -1970,6 +1970,8 @@ def arg(name, default=None):
 if __name__ == "__main__":
     if len(sys.argv) < 3:
         sys.exit(__doc__)
+    TREE = os.path.abspath(arg("--tree", ROOT))
+    NRO_DIR = os.path.join(TREE, "dump", "nro")
     cmd, nso = sys.argv[1], sys.argv[2]
     GAME_DLL = "--game-dll" in sys.argv
     if cmd == "coverage":
@@ -1982,7 +1984,7 @@ if __name__ == "__main__":
     elif cmd == "build":
         imports = None
         if any(kind in EXACT_CALLEES for kind, _a in hook_list()):   # (this module's import stubs: hook_imports)
-            exefs = arg("--exefs", os.path.join(ROOT, "dump", "exefs"))
+            exefs = arg("--exefs", os.path.join(TREE, "dump", "exefs"))
             if not all(os.path.isfile(os.path.join(exefs, n)) for n in ("main", "subsdk0", "sdk")):
                 sys.exit(f"tools/hooks.txt has exact-callees (or hookable functions, which are exact-callees too), and "
                          f"finding the import stubs bound to them needs "

@@ -29,6 +29,7 @@ import filecmp
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import struct
@@ -88,7 +89,7 @@ STANDARD = ("skyline", "plugins")   # (<tree>/skyline/plugins: the community plu
 def standard(tree):
     """[(label, plugin file)] of the standard plugins (<tree>/skyline/plugins/*.nro), by name."""
     folder = os.path.join(tree, *STANDARD)
-    names = sorted(n for n in os.listdir(folder) if n.lower().endswith(".nro")) if os.path.isdir(folder) else []
+    names = sorted(n for n in os.listdir(folder) if n.lower().endswith(".nro") and n.lower() != "libparam_config.nro") if os.path.isdir(folder) else []
     return [("(standard) " + n, os.path.join(folder, n)) for n in names]
 
 
@@ -98,16 +99,30 @@ def turned_on(tree):
     import mods
     t = mods.Tree(tree)
     state = t.load()
+    import std_plugins
     out = standard(tree)
     have = {os.path.basename(f).lower() for _n, f in out}
+    shared = set(std_plugins.PLUGINS) | {"libparam_hook.nro", "libtraining_modpack.nro"}
+    candidates = []
     for name in state["order"]:
         if not state["mods"].get(name, {}).get("enabled"):
             continue
         for rel in mods.plugins(os.path.join(t.mods, name)):
-            if os.path.basename(rel).lower() in NATIVE | have:
+            base = os.path.basename(rel).lower()
+            if base in have or base in NATIVE - {"libnro_hook.nro"}:
                 continue
-            out.append((name, os.path.join(t.mods, name, rel)))
-    return out
+            source = os.path.join(t.mods, name, rel)
+            if base in shared:
+                if base in std_plugins.PLUGINS and not std_plugins.verified(source, base):
+                    continue  # obsolete bundled library, never load it in place of the pinned one
+                if name != "TrainingModpack" and base in ("libparam_hook.nro", "libtraining_modpack.nro") and \
+                        state["mods"].get("TrainingModpack", {}).get("enabled"):
+                    continue
+                have.add(base)
+            candidates.append((name, source))
+    # Keep ordinary plugin.nro entries in user order. All named providers precede their consumers.
+    rank = {"libnro_hook.nro": 0, "libparam_hook.nro": 1, "libtraining_modpack.nro": 3}
+    return sorted(out + candidates, key=lambda pair: rank.get(os.path.basename(pair[1]).lower(), 2))
 
 
 def recomp(p, *args):
@@ -282,7 +297,7 @@ def module_of(p, source, record, prefer=None):
     named = (reused or identity(m, prefer, p)) if prefer and template_module(m.module_name()) else None
     place(os.path.join(p.nro, m.build_id[:16] + ".nro"), placed_bytes(source, m, named))
     rc.nro_modules()   # (names it after the module, gives it an address: bases.txt)
-    for row in open(os.path.join(p.nro, "bases.txt"), encoding="utf-8").read().splitlines():
+    for row in lines(os.path.join(p.nro, "bases.txt")):
         parts = row.split()
         if len(parts) == 4 and parts[3] == m.build_id:
             return m.build_id, rename_template(p, m.build_id, parts[0], prefer)
@@ -350,7 +365,9 @@ def generate(p, name, log, own_exports=False, jobs=1):
     img = os.path.join(p.modules, name + ".reloc.bin")
     out = os.path.join(p.build, name)
     table = os.path.join(out, "g_module.c")
-    fresh_c = c_stale(table) or os.path.getmtime(table) < os.path.getmtime(nro)
+    key = translation_key(p, name, own_exports)
+    stamp = os.path.join(out, "translation.sha256")
+    fresh_c = c_stale(table) or lines(stamp) != [key]
     # (the image goes with the C: its size, and the unwind tables recomp.py adds to a plugin's)
     if fresh_c or not os.path.exists(img) or os.path.getmtime(img) < os.path.getmtime(nro):
         recomp(p, "image", nro, "--out", img)
@@ -362,10 +379,89 @@ def generate(p, name, log, own_exports=False, jobs=1):
             recomp_stream(p, log, "build", nro, "--out", out, "--jobs", str(max(1, jobs)))
         finally:
             os.environ.pop("SSBU_OWN_EXPORTS", None)
+        place(stamp, key.encode())
         os.utime(table)   # (made now: the same C as before is left as it was, dated then - c_stale goes by this)
 
 
 SEED = os.path.join(HERE, "skyline_seed")   # (tools/skyline_seed: hooks.txt, patches.txt the standard plugins need, 13.0.5)
+
+
+class RelinkRequired(RuntimeError):
+    pass
+
+
+def allowed(explicit=False):
+    return explicit or os.environ.get("OPENSMASH_ALLOW_MOD_RELINK") == "1"
+
+
+def lines(path):
+    try:
+        with open(str(path), encoding="utf-8") as f:
+            return f.read().splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def targets(folder, filename):
+    for line in lines(Path(folder) / filename):
+        parts = line.partition("#")[0].split()
+        if len(parts) in ((2, 3) if filename == "hooks.txt" else (4, 5)):
+            yield (parts[0], int(parts[1], 16), *parts[2:4])
+
+
+def missing_targets(tree, include_seed=False, extra=None):
+    """Compare observed requests to the actual generated module, falling back to the
+    distributed contract only before a build. Never invoke clang to answer this."""
+    import modcache
+    p = Paths(tree)
+    bases = {"main": 0x7100000000, "subsdk0": 0x7108000000, "sdk": 0x7109000000}
+    boot = set(bases)
+    bases.update({r[0]: int(r[1], 16) for r in modcache.read_bases(os.path.join(p.nro, "bases.txt"))})
+    missing = []
+    extra = extra or {}
+    for file in ("hooks.txt", "patches.txt"):
+        seeded = set(targets(SEED, file))
+        if file == "hooks.txt":
+            seeded.update(("main", int(h.split()[1], 16), *h.split()[2:]) for h in NATIVE_HOOKS)
+        requested = set(targets(p.skyline, file))
+        if include_seed:
+            requested |= seeded
+        requested.update(extra.get(file, ()))
+        for mod in sorted({r[0] for r in requested}):
+            if not re.fullmatch(r"[A-Za-z0-9_]+", mod):
+                raise ValueError(f"Invalid Skyline module {mod!r}")
+            folder = Path(tree, "build") / (mod if mod in boot else "nro/" + mod)
+            table = folder / "g_module.c"
+            compiled = table.is_file() or (folder / "c_trimmed.txt").is_file()
+            have = set()
+            if compiled and file == "hooks.txt":
+                have.update((mod, int(x, 16), "inline") for x in lines(folder / "inline_hooks.txt") if x.strip())
+                if mod in bases and table.is_file():
+                    have.update((mod, int(a, 16) - bases[mod]) for a in re.findall(
+                        r"GuestFn f_([0-9a-fA-F]+)_orig;", table.read_text(encoding="utf-8")))
+            elif compiled:
+                have.update((mod, int(x, 16), old, new) for x, old, new in
+                            (line.split() for line in lines(folder / "plugin_patches.txt") if line.strip()))
+            for row in sorted(requested):
+                if row[0] != mod or row in have:
+                    continue
+                # With a built table require positive evidence of coverage.
+                if row in seeded and not compiled:
+                    continue
+                kind = {2: "hook", 3: "inline", 4: "patch"}[len(row)]
+                missing.append(f"{kind} {mod}+0x{row[1]:x}" + (f" {row[2]}->{row[3]}" if len(row) == 4 else ""))
+    return missing
+
+
+def guard(tree, include_seed=False, allow_relink=False, reason=None, extra=None):
+    if allowed(allow_relink):
+        return
+    missing = missing_targets(tree, include_seed, extra)
+    if missing or reason:
+        detail = ", ".join(missing) or reason
+        raise RelinkRequired(f"Game relink blocked / 已阻止主程序重建: {detail}. "
+                             "Review targets, then run tools/skyline.py build --allow-relink "
+                             "or set OPENSMASH_ALLOW_MOD_RELINK=1 for this run.")
 
 
 def seed_lists(p):
@@ -378,8 +474,8 @@ def seed_lists(p):
         if not os.path.exists(seed):
             continue
         dest = os.path.join(p.skyline, name)
-        have = open(dest, encoding="utf-8").read().splitlines() if os.path.exists(dest) else []
-        new = [l for l in open(seed, encoding="utf-8").read().splitlines() if l.strip() and l not in have]
+        have = lines(dest)
+        new = [l for l in lines(seed) if l.strip() and not l.startswith("#") and l not in have]
         if new:
             with open(dest, "a", encoding="utf-8", newline="\n") as f:
                 f.writelines(l + "\n" for l in new)
@@ -395,10 +491,9 @@ def prune_patches(p, live, log=print):
     if not os.path.exists(path):
         return
     seed = os.path.join(SEED, "patches.txt")
-    seed = set(open(seed, encoding="utf-8").read().splitlines()) if os.path.exists(seed) else set()
-    lines = open(path, encoding="utf-8").read().splitlines()
+    seed = set(lines(seed))
     keep, dropped = [], {}
-    for line in lines:
+    for line in lines(path):
         parts = line.split()
         if len(parts) == 5 and parts[4] not in live and parts[4] != "?":
             dropped[parts[4]] = dropped.get(parts[4], 0) + 1
@@ -413,12 +508,55 @@ def prune_patches(p, live, log=print):
             + ", ".join(f"{n} ({k})" for n, k in sorted(dropped.items())))
 
 
-def sync(tree, log=print, jobs=1):
+def keep_standard(p):
+    # No enabled code mods. Retain only previously prepared standard libraries.
+    standard_names = {r["module"] for r in load_record(p).values() if r["mod"].startswith("(standard) ")
+                      and os.path.isfile(os.path.join(p.tree, r["file"]))}
+    for file in (p.list, os.path.join(p.skyline, "plugin_dlls.txt")):
+        if os.path.isfile(file):
+            place(file, "".join(n + "\n" for n in lines(file) if Path(n).stem in standard_names).encode())
+
+
+def deactivate(tree, mod):
+    """A removal must work even if the last boot recorded an unsupported hook."""
+    p = Paths(tree)
+    record = load_record(p)
+    removed = {r["module"] for r in record.values() if r.get("mod") == mod}
+    for _, source in turned_on(tree):
+        try:
+            entry = record.get(nro_build_id(source))
+        except ValueError:
+            continue
+        if entry:
+            removed.discard(entry["module"])
+    for filename in ("plugins.txt", "plugin_dlls.txt", "mods.txt"):
+        path = os.path.join(p.skyline, filename)
+        if filename == "mods.txt":
+            keep = [n for n in lines(path) if n.split("/")[0] != mod]
+        else:
+            keep = [n for n in lines(path) if Path(n).stem not in removed]
+        if os.path.isfile(path):
+            place(path, "".join(n + "\n" for n in keep).encode())
+
+
+def sync(tree, log=print, jobs=1, *, assets_only=False, allow_relink=False):
     """Recompile the turned-on mods' plugins and list them to load; returns the list."""
     p = Paths(tree)
     os.makedirs(p.skyline, exist_ok=True)
+    if assets_only:
+        sync_assets(p, log)
+        keep_standard(p)
+        return
+    sources = turned_on(tree)
+    guard(tree, include_seed=bool(standard(tree)), allow_relink=allow_relink)
+    training = any(mod == "TrainingModpack" for mod, _ in sources)
+    if training:
+        import lite_presets
+        lite_presets.check_training(tree, sources, allow_relink)
+    os.makedirs(p.nro, exist_ok=True)
+    os.makedirs(p.modules, exist_ok=True)
     seed_lists(p)
-    have = open(p.hooks, encoding="utf-8").read().split("\n") if os.path.exists(p.hooks) else []
+    have = lines(p.hooks)
     missing = [h for h in NATIVE_HOOKS if h not in have]
     if missing:
         with open(p.hooks, "a", encoding="utf-8", newline="\n") as f:
@@ -426,29 +564,44 @@ def sync(tree, log=print, jobs=1):
     record = load_record(p)
     names = []
     direct = set()
-    skip = set()   # (dump/skyline/skip.txt: plugins left out, by module name or mod-relative file - one that does not run yet)
-    if os.path.exists(os.path.join(p.skyline, "skip.txt")):
-        skip = {l.split("#")[0].strip() for l in open(os.path.join(p.skyline, "skip.txt"), encoding="utf-8")} - {""}
-    for mod, source in turned_on(tree):
+    skip = {l.split("#")[0].strip() for l in lines(os.path.join(p.skyline, "skip.txt"))} - {""}
+    for mod, source in sources:
         prefer = None if mod.startswith("(standard) ") else mod_slug(mod)
         build_id, name = module_of(p, source, record, prefer)
         if name in skip or os.path.relpath(source, os.path.join(tree, "mods")).replace(os.sep, "/") in skip:
             log(f"{mod}: plugin {os.path.relpath(source, os.path.join(tree, 'mods', mod))} left out (dump/skyline/skip.txt)")
             continue
-        record[build_id] = {"module": name, "mod": mod, "file": os.path.relpath(source, tree)}
-        generate(p, name, log, mod.startswith("(standard) "), jobs)
+        if name in names:
+            continue
+        record[build_id] = {"module": name, "mod": mod, "file": os.path.relpath(source, tree),
+                            "sha256": hashlib.sha256(Path(source).read_bytes()).hexdigest()}
+        if os.name != "nt" or not (dll_current(tree, name, own=prefer is None)
+                                   and os.path.isfile(os.path.join(p.modules, name + ".reloc.bin"))):
+            generate(p, name, log, mod.startswith("(standard) "), jobs)
         # ARCropolis discovers only a mod's plugin.nro. Other names (for example the
         # original Training Modpack libraries) still need their entries run by Skyline.
         if mod.startswith("(standard) ") or os.path.basename(source).lower() != "plugin.nro":
             direct.add(name)
-        if name not in names:
-            names.append(name)
-            log(f"{mod}: plugin {os.path.basename(source)} -> {name}")
-    prune_patches(p, set(names), log)
-    with open(p.record, "w", encoding="utf-8") as f:
-        json.dump(record, f, indent=1)
+        names.append(name)
+        log(f"{mod}: plugin {os.path.basename(source)} -> {name}")
+    if training and not {"nro_hook", "param_hook", "training_modpack"}.issubset(direct):
+        raise ValueError("Training requires nro_hook, param_hook and training_modpack. Check dump/skyline/skip.txt and duplicate libraries.")
+    if allowed(allow_relink) or not program(tree):
+        prune_patches(p, set(names), log)
+    place(p.record, json.dumps(record, indent=1).encode())
+    sync_assets(p, log)
+    # Leave plugin.nro to ARCropolis so it is not initialized twice. Named libraries are
+    # not chainload candidates and must stay in the direct-load list, in dependency order.
+    if any(m.lower() == "(standard) libarcropolis.nro" for m, _s in sources):
+        names = [n for n in names if n in direct]
+    text = "".join(f"{n}\n" for n in names)
+    place(p.list, text.encode())
+    return names
+
+
+def sync_assets(p, log):
     import mods
-    t = mods.Tree(tree)
+    t = mods.Tree(p.tree)
     state = t.load()
     with open(os.path.join(p.skyline, "mods.txt"), "w", encoding="utf-8", newline="\n") as f:   # (the runtime's mods: mount)
         written = set()
@@ -473,19 +626,6 @@ def sync(tree, log=print, jobs=1):
         paramconfig.write(t, log)
     except Exception as e:
         log(f"paramconfig: not updated: {e}")
-    # Leave plugin.nro to ARCropolis so it is not initialized twice. Named libraries are
-    # not chainload candidates and must stay in the direct-load list, in dependency order.
-    if any(m == "(standard) libarcropolis.nro" for m, _s in turned_on(tree)):
-        names = [n for n in names if n in direct]
-    text = "".join(f"{n}\n" for n in names)
-    old = open(p.list, encoding="utf-8").read() if os.path.exists(p.list) else ""
-    if text != old:
-        with open(p.list, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-    missing = [n for n in names if not built_in(tree, n)]
-    if missing:
-        log("not in the game yet (build them: Mods app > Build plugins into the game, or tools/skyline.py build): " + ", ".join(missing))
-    return names
 
 
 def built_in(tree, name):
@@ -502,7 +642,7 @@ def built_in(tree, name):
         return False
     for table in (os.path.join(tree, "build-mac", "gen", "nro_table.c"), os.path.join(tree, "build", "rt", "nro_table.c"),
                   os.path.join(tree, "build-linux", "gen", "nro_table.c")):
-        if os.path.exists(table) and f"rt_module_{name}," in open(table, encoding="utf-8").read():
+        if os.path.exists(table) and f"rt_module_{name}," in Path(table).read_text(encoding="utf-8"):
             return True
     return False
 
@@ -522,8 +662,9 @@ def plugin_state(tree, mod, rels):
     was not turned on and applied yet). The plugins OpenSmash provides itself are left out."""
     record = load_record(Paths(tree))
     out = []
+    provided = (NATIVE - {"libnro_hook.nro"}) | {os.path.basename(f).lower() for _, f in standard(tree)}
     for rel in rels:
-        if os.path.basename(rel).lower() in NATIVE:
+        if os.path.basename(rel).lower() in provided:
             continue
         try:
             entry = record.get(nro_build_id(os.path.join(tree, "mods", mod, rel)))
@@ -532,6 +673,9 @@ def plugin_state(tree, mod, rels):
         name = entry and entry["module"]
         # (Windows: its own DLL, cache_mod_plugins; macOS and Linux: compiled into the program)
         built = (dll_current(tree, name) if os.name == "nt" else built_in(tree, name)) if name else None
+        if built and entry.get("sha256"):
+            with open(os.path.join(tree, "mods", mod, rel), "rb") as f:
+                built = entry["sha256"] == hashlib.sha256(f.read()).hexdigest()
         out.append({"file": rel, "module": name, "built": built})
     return out
 
@@ -1006,22 +1150,40 @@ def dll_path(tree, name):
     return os.path.join(tree, "build", "plugins", name + ".dll")
 
 
-def dll_current(tree, name):
-    """Whether that file is newer than the plugin's C and its objects."""
+def translation_key(p, name, own_exports):
+    import game_version
+    import modcache
+    game = game_version.main_build_id(os.path.join(p.tree, "dump", "exefs", "main"))
+    base = next((row[1] for row in modcache.read_bases(os.path.join(p.nro, "bases.txt")) if row[0] == name), None)
+    data = Path(p.nro, name + ".nro").read_bytes()
+    inputs = [hashlib.sha256(data).hexdigest(), game or game_version.MAIN_BUILD_ID, name, base,
+              own_exports, modcache.fingerprint("plugin C", legacy=False)]
+    return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+
+
+def dll_key(tree, name):
+    import cc
+    p = Paths(tree)
+    stamp = Path(p.build, name, "translation.sha256").read_bytes()
+    key = hashlib.sha256(stamp + _BIND.encode() + repr(cc.GAME_CFLAGS).encode())
+    for header in ("module.h", "recomp.h", "hookable.h"):
+        key.update(Path(cc.RUNTIME, header).read_bytes())
+    key.update(str(cc.CLANG).encode())
+    return key.hexdigest()
+
+
+def dll_current(tree, name, own=None):
+    p = Paths(tree)
     dll = dll_path(tree, name)
-    folder = os.path.join(tree, "build", "nro", name)
-    table = os.path.join(folder, "g_module.c")
-    nro = os.path.join(tree, "dump", "nro", name + ".nro")
-    if not os.path.isfile(dll) or not os.path.isfile(table) or c_stale(table):
+    if not os.path.isfile(dll) or c_stale(os.path.join(p.build, name, "g_module.c")):
         return False
-    newest = max(os.path.getmtime(table), os.path.getmtime(nro) if os.path.isfile(nro) else 0)
     try:
-        for n in os.listdir(folder):
-            if n.endswith(".obj"):
-                newest = max(newest, os.path.getmtime(os.path.join(folder, n)))
+        if own is None:
+            own = any(r["module"] == name and r["mod"].startswith("(standard) ") for r in load_record(p).values())
+        return (lines(Path(p.build, name, "translation.sha256")) == [translation_key(p, name, own)]
+                and lines(dll + ".sha256") == [dll_key(tree, name)])
     except OSError:
         return False
-    return os.path.getmtime(dll) >= newest
 
 
 _BIND = """\
@@ -1054,7 +1216,7 @@ __declspec(dllexport) void ssbu_plugin_bind(GuestFn *(*lookup)(u64), GuestFn *(*
 
 def cache_mod_plugins(tree, jobs, log=print, quiet=False):
     """Compile each turned-on mod's plugin into build/plugins/<name>.dll and list those files.
-    The standard plugins stay in the program. Returns the module names that translated."""
+    Already linked standard plugins stay in the program. Returns the module names that translated."""
     if os.name != "nt":   # (macOS and Linux load no plugin DLLs: a mod's plugin is compiled into the program,
         return []         # which game_link_reason links again for: unbuilt_mod_plugin)
     import cc
@@ -1063,37 +1225,38 @@ def cache_mod_plugins(tree, jobs, log=print, quiet=False):
     out_dir = os.path.join(tree, "build", "plugins")
     os.makedirs(out_dir, exist_ok=True)
     ready = []
+    record = load_record(p)
+    skip = {line.partition("#")[0].strip() for line in lines(Path(p.skyline, "skip.txt"))}
     for mod, source in turned_on(tree):
-        if mod.startswith("(standard) "):
+        entry = record.get(nro_build_id(source))
+        if not entry:
             continue
-        record = load_record(p)
-        _build_id, name = module_of(p, source, record, mod_slug(mod))
-        folder = os.path.join(tree, "build", "nro", name)
+        name = entry["module"]
+        rel = os.path.relpath(source, os.path.join(tree, "mods")).replace(os.sep, "/")
+        if name in ready or name in skip or rel in skip:
+            continue
+        if mod.startswith("(standard) ") and built_in(tree, name):
+            continue
+        folder = os.path.join(p.build, name)
         if not os.path.isfile(os.path.join(folder, "manifest.tsv")):
-            log(f"{mod}: {name} has no C yet")
-            continue
+            raise RuntimeError(f"{mod}: {name} has no C yet")
         if not dll_current(tree, name):
             log(f"translating {name}")
             if not recomp.compile_dir(folder, max(1, jobs)):
-                log(f"{name}: this plugin did not compile, so its mod will not run")
-                continue
+                raise RuntimeError(f"{name}: this plugin did not compile")
             bind = os.path.join(out_dir, name + "_bind.c")
             text = _BIND.format(name=name)
-            if not os.path.isfile(bind) or open(bind, encoding="utf-8").read() != text:
-                with open(bind, "w", encoding="utf-8", newline="\n") as f:
-                    f.write(text)
+            place(bind, text.encode())
             obj = bind[:-2] + ".obj"
             r = subprocess.run(cc.compile_command(bind, obj, "/O1", cc.GAME_CFLAGS), capture_output=True, text=True)
             if r.returncode:
-                log(f"{name}: the plugin loader did not compile\n{(r.stdout + r.stderr)[:1500]}")
-                continue
+                raise RuntimeError(f"{name}: the plugin loader did not compile\n{(r.stdout + r.stderr)[:1500]}")
             objs = sorted(os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".obj"))
             objs.append(obj)
-            try:
-                cc.link_library(objs, dll_path(tree, name))
-            except RuntimeError as e:
-                log(f"{name}: the plugin did not link\n{e}")
-                continue
+            dll = dll_path(tree, name)
+            cc.link_library(objs, dll + ".new.dll")
+            os.replace(dll + ".new.dll", dll)
+            place(dll + ".sha256", dll_key(tree, name).encode())
             log(f"{name}: saved ({os.path.getsize(dll_path(tree, name)):,} bytes)")
         else:
             if not quiet:
@@ -1101,10 +1264,7 @@ def cache_mod_plugins(tree, jobs, log=print, quiet=False):
         ready.append(name)
     listed = "".join(f"build/plugins/{n}.dll\n" for n in ready)
     path = os.path.join(p.skyline, "plugin_dlls.txt")
-    old = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
-    if listed != old:
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(listed)
+    place(path, listed.encode())
     return ready
 
 
@@ -1123,7 +1283,7 @@ def unbuilt_standard(tree):
             continue
         name = entry["module"] if entry else None
         placed = os.path.join(p.nro, name + ".nro") if name else ""
-        if not name or not built_in(tree, name) or not os.path.isfile(placed) or not filecmp.cmp(source, placed, shallow=False):
+        if not name or not (built_in(tree, name) or (os.name == "nt" and dll_current(tree, name))) or not os.path.isfile(placed) or not filecmp.cmp(source, placed, shallow=False):
             return f"the plugin {base} isn't in the game"
     return None
 
@@ -1165,11 +1325,11 @@ def game_link_reason(tree, mods=True):
                     return f"{rel} is newer than the game"
     p = Paths(tree)
     patches = os.path.join(p.skyline, "patches.txt")
-    if mods and os.path.exists(patches) and os.path.getmtime(patches) > built:
+    if mods and os.name != "nt" and os.path.exists(patches) and os.path.getmtime(patches) > built:
         return "dump/skyline/patches.txt is newer than the game"
     import std_plugins
     for name, plugin in std_plugins.PLUGINS.items():
-        if plugin[5] == "runs" and not os.path.exists(os.path.join(std_plugins.folder(tree), name)):
+        if os.name != "nt" and plugin[5] == "runs" and not os.path.exists(os.path.join(std_plugins.folder(tree), name)):
             return f"{name} isn't fetched"
     for name in std_plugins.outdated(tree):
         return f"{name} {std_plugins.PLUGINS[name][0]} isn't fetched (an older release is there)"
@@ -1177,7 +1337,7 @@ def game_link_reason(tree, mods=True):
     if missing:
         return missing
     listed = os.path.join(p.skyline, "plugins.txt")
-    names = [l.split("#")[0].strip() for l in open(listed, encoding="utf-8")] if os.path.exists(listed) else []
+    names = [l.split("#")[0].strip() for l in lines(listed)]
     dynamic = set()
     if os.name == "nt":
         dlls = os.path.join(p.skyline, "plugin_dlls.txt")
@@ -1194,26 +1354,39 @@ def game_link_reason(tree, mods=True):
     return None
 
 
-def prepare(tree, jobs, log=print):
-    """Sync enabled mod plugins and translate mod plugin DLLs without relinking the game or probing."""
-    sync(tree, log, jobs)
-    cache_mod_plugins(tree, jobs, log)
+def prepare(tree, jobs, log=print, allow_relink=False):
+    """Publish load lists only for a successful translation. Keep the previous selection on failure."""
+    p = Paths(tree)
+    files = [Path(p.skyline, n) for n in ("plugins.txt", "plugin_dlls.txt", "mods.txt", "paramconfig.json")]
+    previous = {f: f.read_bytes() if f.exists() else None for f in files}
+    try:
+        if allow_relink:
+            sync(tree, log, jobs, allow_relink=True)
+        else:
+            sync(tree, log, jobs)
+        cache_mod_plugins(tree, jobs, log)
+    except (Exception, SystemExit):
+        for f, data in previous.items():
+            if data is None:
+                f.unlink(missing_ok=True)
+            else:
+                place(str(f), data)
+        raise
     return 0
 
 
-def build(tree, jobs, log=print, again=True):
-    """Translate each turned-on mod plugin into its own file (Windows; on macOS and Linux it is linked
-    into the program). Link the game only when a plugin it should have is missing, the runtime
-    changed, or a plugin's inline hook or code patch is not in it.
-    A function hook is patched into that one function when the game starts."""
+def build(tree, jobs, log=print, again=True, allow_relink=False):
+    """Only an explicit opt-in permits game code generation and linking, including after probe."""
     global _CHAIN
-    if again:   # (a bar of its own: the Mods app runs every build in one process, and would start at the last one's end)
+    if again:
         _CHAIN = progress.Chain()
-    chain().later = (RELINK if game_link_reason(tree) else 0.0) + PROBE   # (the bar: a relink, then a test boot)
-    sync(tree, log, jobs)
-    cache_mod_plugins(tree, jobs, log)
+    chain().later = (RELINK if allowed(allow_relink) and game_link_reason(tree) else 0.0) + PROBE
+    prepare(tree, jobs, log, allow_relink)
     reason = game_link_reason(tree)
+    if allowed(allow_relink):
+        reason = reason or ("requested hook targets" if missing_targets(tree) else None)
     if reason:
+        guard(tree, allow_relink=allow_relink, reason=reason)
         exefs = os.path.join(tree, "dump", "exefs")
         # (recomp.py all writes again the C of a module whose hooks or code patches changed - its fingerprint
         # has them - so writing it here first was done twice: main's, the biggest. macOS's link, build_mac.py,
@@ -1232,9 +1405,10 @@ def build(tree, jobs, log=print, again=True):
     else:
         log("the mod plugins are translated; the game itself was left as it is")
     probe_and_apply(tree, log)
+    guard(tree, allow_relink=allow_relink)
     if again and (stale_hooks(tree) or game_link_reason(tree)):
         log("the plugins asked for more hook points: building once more")
-        return build(tree, jobs, log, again=False)
+        return build(tree, jobs, log, again=False, allow_relink=allow_relink)
     return 0
 
 
@@ -1244,7 +1418,7 @@ NOT_BUILT = ("tools/modmanager/", "tools/weblauncher/", "tools/app_window.py", "
              "tools/dev/", "tools/mods.py", "tools/os_mods.py", "tools/progress.py", "tools/std_plugins.py",
              "tools/csk.py", "tools/miis.py", "tools/unlock_all.py", "tools/install_opensmash.ps1", "tools/install_windowsmash.ps1",
              "tools/update.py", "tools/arc.py", "tools/nro_repair.py", "tools/prc.py", "tools/msbt.py",
-             "tools/skyline.py", "tools/shader_aot.py", "tools/find_python.bat")
+             "tools/skyline.py", "tools/lite_presets.py", "tools/shader_aot.py", "tools/find_python.bat")
 # (SSBU_UPDATE_GATE, on unless 0) Nor these: the commit the sources are at, which the installer's updater writes last,
 # so at EVERY update (tools/install_opensmash.ps1 Update-FromZip) - with it, an update that changed only the launcher
 # rebuilt: build_game.py's steps, the plugins built in again and their test boot (a minute or more) - and the
@@ -1307,15 +1481,15 @@ def needs_build(tree):
                     return f"{rel} is newer than it"
     p = Paths(tree)
     patches = os.path.join(p.skyline, "patches.txt")
-    if os.path.exists(patches) and os.path.getmtime(patches) > built:
+    if os.name != "nt" and os.path.exists(patches) and os.path.getmtime(patches) > built:
         return "dump/skyline/patches.txt is newer than it"
     import std_plugins
     for name, plugin in std_plugins.PLUGINS.items():
-        if plugin[5] == "runs" and not os.path.exists(os.path.join(std_plugins.folder(tree), name)):
+        if os.name != "nt" and plugin[5] == "runs" and not os.path.exists(os.path.join(std_plugins.folder(tree), name)):
             return f"{name} isn't fetched"
     for name in std_plugins.outdated(tree):
         return f"{name} {std_plugins.PLUGINS[name][0]} isn't fetched (an older release is there)"
-    return plugin_refresh_reason(tree) or game_link_reason(tree)
+    return (plugin_refresh_reason(tree) if os.name != "nt" else None) or game_link_reason(tree)
 
 
 def status(tree):
@@ -1329,7 +1503,9 @@ def status(tree):
         print(f"hooks in {mod}: " + " ".join(f"{o:#x}" for o in sorted(offs)))
 
 
-if __name__ == "__main__":
+def main():
+    if "--allow-relink" in sys.argv:
+        os.environ["OPENSMASH_ALLOW_MOD_RELINK"] = "1"
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(line_buffering=True)
@@ -1341,7 +1517,7 @@ if __name__ == "__main__":
     elif sys.argv[1] == "prepare":
         sys.exit(prepare(tree, int(arg("--jobs", str(default_jobs())))))
     elif sys.argv[1] == "build":
-        sys.exit(build(tree, int(arg("--jobs", str(default_jobs())))))
+        sys.exit(build(tree, int(arg("--jobs", str(default_jobs()))), allow_relink="--allow-relink" in sys.argv))
     elif sys.argv[1] == "status":
         status(tree)
     elif sys.argv[1] == "probe":   # (the plugins' select-screen entries again, and the mods applied if they changed)
@@ -1352,3 +1528,10 @@ if __name__ == "__main__":
         sys.exit(1 if why else 0)
     else:
         sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError) as e:
+        sys.exit(str(e))

@@ -384,6 +384,7 @@ def install(tree, archive, name=None, meta=None):
         if not roots:
             raise Error(f"{os.path.basename(archive)} has no files laid out as the game's (fighter/, ui/, sound/, stream;/ ...) "
                         "and no Skyline plugin (.nro)")
+        check_code(tree, os.path.join(tmp, "x"))
         base = safe_name(name or os.path.splitext(os.path.basename(archive))[0])
         on = []   # (the game files of each of this pack's mods turned on)
         for root in roots:
@@ -631,6 +632,11 @@ def play_vanilla(tree, log=print):
     listed = os.path.join(tree.root, "dump", "skyline", "mods.txt")
     if os.path.exists(listed):
         open(listed, "w").close()
+    import skyline
+    skyline.keep_standard(skyline.Paths(tree.root))
+    params = os.path.join(tree.root, "dump", "skyline", "paramconfig.json")
+    if os.path.isfile(params):
+        skyline.place(params, b'{"entries":[]}\n')
     arcropolis = os.path.exists(os.path.join(tree.root, "skyline", "plugins", "libarcropolis.nro"))
     os.makedirs(tree.work, exist_ok=True)
     with open(os.path.join(tree.work, "applied.json"), "w", encoding="utf-8") as f:
@@ -2422,16 +2428,30 @@ def missing_shares(tree, on, log):
     log(f"{found} file(s) mods list for new costumes without shipping them: the game's own (c00) used")
 
 
-def sync_plugins(tree, log):
-    """The turned-on mods' Skyline plugins, recompiled and listed for the game to load (tools/skyline.py).
-    Each plugin.nro is also compiled into build/plugins/<name>.dll here, so adding a mod or
-    downloading one makes the DLL. The game is not linked."""
-    try:
+def check_code(tree, folder):
+    if plugins(folder):
         import skyline
-        skyline.sync(tree.root, log)
-        skyline.cache_mod_plugins(tree.root, skyline.build_jobs(), log, quiet=True)
-    except (Exception, SystemExit) as e:   # (the mods' files are applied either way)
-        log(f"Skyline plugins: not updated: {e}")
+        try:
+            skyline.guard(tree.root, include_seed=bool(skyline.standard(tree.root)))
+            if os.path.basename(os.path.normpath(folder)) == "TrainingModpack":
+                import lite_presets
+                sources = [("TrainingModpack", os.path.join(folder, rel)) for rel in plugins(folder)]
+                lite_presets.check_training(tree.root, sources)
+        except skyline.RelinkRequired as e:
+            raise Error(str(e)) from None
+        except (ValueError, OSError) as e:
+            raise Error(str(e)) from None
+
+
+def sync_plugins(tree, log):
+    import skyline
+    try:
+        if any(not label.startswith("(standard) ") for label, _ in skyline.turned_on(tree.root)):
+            skyline.prepare(tree.root, skyline.build_jobs(), log)
+        else:
+            skyline.sync(tree.root, log, assets_only=True)
+    except (RuntimeError, ValueError, SystemExit) as e:
+        raise Error(str(e)) from None
 
 
 def _apply(tree, image, lines, state, on, log):
@@ -2810,6 +2830,7 @@ def main():
     ap.add_argument("command")
     ap.add_argument("args", nargs="*")
     ap.add_argument("--tree", default=os.path.dirname(HERE))
+    ap.add_argument("--allow-relink", action="store_true")
     ap.add_argument("--name")
     ap.add_argument("--file")
     ap.add_argument("--gamebanana")
@@ -2817,6 +2838,8 @@ def main():
     ap.add_argument("--image")
     ap.add_argument("--json", action="store_true", help="results as one line of JSON (the Mods app reads it)")
     a = ap.parse_args()
+    if a.allow_relink:
+        os.environ["OPENSMASH_ALLOW_MOD_RELINK"] = "1"
     tree = Tree(a.tree)
 
     def say(text):
@@ -2843,6 +2866,8 @@ def main():
             for n in a.args:
                 if n not in state["mods"]:
                     raise Error(f"no mod called {n}")
+                if a.command == "enable":
+                    check_code(tree, os.path.join(tree.mods, n))
                 state["mods"][n]["enabled"] = a.command == "enable"
             tree.save(state)
         elif a.command == "remove":
@@ -2888,9 +2913,7 @@ def main():
                     print(f"{u['title']}: {u['installed']} -> {u['newest']} (mods.py gamebanana <id> --file {u['file_id']})")
                 print(f"{len(found)} mod{'s' if len(found) != 1 else ''} with a newer file on GameBanana")
         elif a.command == "vanilla":
-            vanilla_cfg(tree)
-            shutil.copyfile(tree.vanilla_cfg, tree.cfg)
-            say("the game as it is (the mods stay on the list)")
+            play_vanilla(tree, say)
         else:
             raise Error(f"unknown command {a.command}")
     except Error as e:
