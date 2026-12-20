@@ -1081,6 +1081,12 @@ static class Program
         ExitCodeChecks();
         FileChecks();
         BuildCommitChecks();
+        var lite = new LiteModPresets("python", Path.GetTempPath());
+        Check(lite.Command("enable").ArgumentList.Skip(2).Take(2).SequenceEqual(new[] { "enable", "training" }), "Lite training activation");
+        Check(lite.Command("prepare").ArgumentList.Contains("core"), "Lite core preparation");
+        Check(!lite.Command("disable").ArgumentList.Contains("--allow-relink"), "Lite keeps the game unchanged");
+        var preset = LiteModPresets.Parse("""{"version":"7.1.1","installed":true,"verified":true,"enabled":false,"core":[{"name":"param","status":"native"}]}""");
+        Check(preset.Verified && !preset.Enabled && preset.CoreSummary.Contains("native"), "Lite reports verified disabled preset");
 
         // (OPENSMASH_RESUME_AFTER_SWAP) a launcher started by the one it replaced in the middle of an Update goes on with it,
         // the boot prompt on or off (stale_game 75F96337: "Don't show this again" left the sources at the old release)

@@ -7,6 +7,8 @@
  * Hooks: main+0x4e53a0 get_param_int, +0x4e53b0 get_param_int64, +0x4e53e0 get_param_float
  * (lib_paramconfig 6.5 / game 13.0.3; same low-main region as 13.0.5). */
 #define _CRT_SECURE_NO_WARNINGS
+#include <float.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,7 +84,7 @@ static int get_kind(Cpu *c, u64 boma) {
         *c = saved;
         return r;
     }
-    return 0;
+    return -1;
 }
 
 static int get_category(Cpu *c, u64 boma) {
@@ -101,7 +103,7 @@ static int get_category(Cpu *c, u64 boma) {
         *c = saved;
         return r;
     }
-    return 0;
+    return -1;
 }
 
 static int work_int(Cpu *c, u64 boma, int id) {
@@ -173,10 +175,12 @@ static int lookup_mul(i32 kind, i32 slot, u64 param, u64 sub, int type, float *o
 static int prepare(Cpu *c, u64 module, i32 *kind, i32 *slot) {
     u64 boma = boma_of(module);
     if (!boma) return 0;
-    *slot = costume_slot(c, boma);
-    if (*slot == INVALID_COLOR) return 0;
     int cat = get_category(c, boma);
     *kind = get_kind(c, boma);
+    /* An unresolved symbol must not silently select Mario (kind zero) or costume zero. */
+    if (cat < 0 || *kind < 0 || !rt_symbol("_ZN3app8lua_bind24WorkModule__get_int_implEPNS_26BattleObjectModuleAccessorEi")) return 0;
+    *slot = costume_slot(c, boma);
+    if (*slot < 0) return 0;
     if (cat == CAT_WEAPON) *kind = -*kind;
     return 1;
 }
@@ -190,7 +194,8 @@ static void hook_int(Cpu *c) {
     if (!prepare(c, module, &kind, &slot)) { c->x[0] = (u64)(u32)original; return; }
     float mul;
     if (lookup_mul(kind, slot, param, sub, T_INT_MUL, &mul)) {
-        c->x[0] = (u64)(u32)(i32)((float)original * mul);
+        float product = (float)original * mul;
+        if (product >= -0x1p31f && product < 0x1p31f) c->x[0] = (u64)(u32)(i32)product;
         return;
     }
     i32 neu;
@@ -210,7 +215,8 @@ static void hook_int64(Cpu *c) {
     if (!prepare(c, module, &kind, &slot)) { c->x[0] = (u64)original; return; }
     float mul;
     if (lookup_mul(kind, slot, param, sub, T_INT_MUL, &mul)) {
-        c->x[0] = (u64)(i64)((float)original * mul);
+        float product = (float)original * mul;
+        if (product >= -0x1p63f && product < 0x1p63f) c->x[0] = (u64)(i64)product;
         return;
     }
     i32 neu;
@@ -250,7 +256,7 @@ static void hook_float(Cpu *c) {
 static int parse_num(const char **pp, double *out) {
     char *end;
     *out = strtod(*pp, &end);
-    if (end == *pp) return 0;
+    if (end == *pp || !isfinite(*out)) return 0;
     *pp = end;
     return 1;
 }
@@ -280,25 +286,29 @@ static void load_dump(void) {
     u32 n = 0, cap = 0;
     for (;;) {
         skip_ws(&p);
-        if (*p == ']' || !*p) break;
-        if (*p == ',') { p++; continue; }
-        if (*p != '[') break;
-        p++;
+        if (*p == ']') break;
+        if (n && *p++ != ',') goto invalid;
+        skip_ws(&p);
+        if (*p++ != '[') goto invalid;
         double vals[6];
-        int ok = 1;
         for (int i = 0; i < 6; i++) {
             skip_ws(&p);
-            if (!parse_num(&p, &vals[i])) { ok = 0; break; }
+            if (!parse_num(&p, &vals[i])) goto invalid;
             skip_ws(&p);
-            if (i < 5 && *p == ',') p++;
+            if (*p++ != (i < 5 ? ',' : ']')) goto invalid;
         }
-        skip_ws(&p);
-        if (*p == ']') p++;
-        if (!ok) break;
+        for (int i = 0; i < 5; i++) {
+            double lo = i == 0 ? -2147483648.0 : i == 1 ? -1.0 : 0.0;
+            double hi = i < 2 ? 2147483647.0 : i == 2 ? T_INT_MUL : 1099511627775.0;
+            if (vals[i] < lo || vals[i] > hi || (double)(i64)vals[i] != vals[i]) goto invalid;
+        }
+        if (vals[2] == T_INT ? (vals[5] < -2147483648.0 || vals[5] > 2147483647.0)
+                             : fabs(vals[5]) > FLT_MAX) goto invalid;
         if (n == cap) {
             cap = cap ? cap * 2 : 64;
-            list = realloc(list, cap * sizeof *list);
-            if (!list) { n = 0; break; }
+            Entry *next = realloc(list, cap * sizeof *list);
+            if (!next) goto invalid;
+            list = next;
         }
         Entry *e = &list[n++];
         e->kind = (i32)vals[0];
@@ -309,10 +319,18 @@ static void load_dump(void) {
         if (e->type == T_INT) e->v.i = (i32)vals[5];
         else e->v.f = (float)vals[5];
     }
+    p++;
+    skip_ws(&p);
+    if (*p != '}') goto invalid;
     free(js);
     entries = list;
     entry_n = n;
     if (n) fprintf(stderr, "[paramconfig] %u override(s) from dump/skyline/paramconfig.json\n", n);
+    return;
+invalid:
+    fprintf(stderr, "[paramconfig] invalid override table, using game values\n");
+    free(list);
+    free(js);
 }
 
 void paramconfig_install(Cpu *c) {

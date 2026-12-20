@@ -1887,9 +1887,14 @@ void skyline_load_plugins(Cpu *c) {
     int count = 0, missing = 0;
     while (fgets(line, sizeof line, f) && count < 64) {
         line[strcspn(line, "\r\n#")] = 0;
-        if (!*line) continue;
+        if (!*line || !strcmp(line, "param_config") || !strcmp(line, "libparam_config")) continue;
+        int duplicate = 0;
+        for (int i = 0; i < count; i++) if (!strcmp(names[i], line)) duplicate = 1;
+        if (duplicate) continue;
         u64 base = rt_load_nro_named(c, line);
         if (!base) { fprintf(stderr, "[skyline] plugin %s is not recompiled into this build: left out\n", line); missing++; continue; }
+        for (int i = 0; i < count; i++) if (bases[i] == base) duplicate = 1;
+        if (duplicate) continue;  /* aliases must not run a library entry twice */
         snprintf(names[count], sizeof names[count], "%s", line);
         bases[count++] = base;
     }

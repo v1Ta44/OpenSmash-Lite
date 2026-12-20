@@ -55,6 +55,17 @@ PLUGINS = {
 REQUIRED_MARKS = {"libsmashline_plugin.nro": b"smashline_replace_fighter_vtable"}
 
 
+# Output of the verified 6.0.1 input and tools/ports/the_csk_collection-6.0.1.txt.
+PORTED_SHA256 = {"libthe_csk_collection.nro": "7971c22ace50944e995f03487811005499d5f14ea69a170fcdf0dea6f78c4ec1"}
+
+
+def verified(path, name):
+    if not os.path.isfile(path):
+        return False
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest() == PORTED_SHA256.get(name, PLUGINS[name][3])
+
+
 def outdated(tree):
     """The standard plugins that run here whose file is an older release than the one pinned (REQUIRED_MARKS)."""
     out = []
@@ -89,9 +100,17 @@ def download(url):
         return r.read()
 
 
-def fetch(tree, name, log=print):
+ARC_ZIP_SHA256 = "08b98371f069bc54a326660bc828288c05dd9a4ac0e3c7c00aca557796e032c6"
+
+
+def fetch(tree, name, log=print, *, raw=None):
     version, url, member, sha, _source, _status = PLUGINS[name]
-    data = raw = download(url)
+    if _status == "native":
+        log(f"{name}: supplied by runtime")
+        return
+    data = raw = download(url) if raw is None else raw
+    if name == "libarcropolis.nro" and hashlib.sha256(raw).hexdigest() != ARC_ZIP_SHA256:
+        raise ValueError("ARCropolis release.zip SHA-256 mismatch (including menu resources)")
     if member:
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             data = z.read(member)
@@ -102,13 +121,15 @@ def fetch(tree, name, log=print):
     if name in PORTS:   # (built for an older game version: its addresses moved to 13.0.5's, tools/port_plugin.py)
         import port_plugin
         table, _sha = port_plugin.load_map(os.path.join(HERE, "ports", PORTS[name]))
+        if _sha != got:
+            raise ValueError(f"{name}: wrong input for port map")
         data, done, missing = port_plugin.port(data, table)
         if missing:
             raise SystemExit(f"{name}: the port's addresses aren't all in it ({', '.join(hex(v) for v in missing)}): left out")
         ported = f", ported to 13.0.5 ({len(done)} addresses)"
+    if hashlib.sha256(data).hexdigest() != PORTED_SHA256.get(name, sha):
+        raise ValueError(f"{name}: installed SHA-256 mismatch")
     os.makedirs(folder(tree), exist_ok=True)
-    with open(os.path.join(folder(tree), name), "wb") as f:
-        f.write(data)
     if name == "libarcropolis.nro":   # (its in-game menu's files: sd:/ultimate/arcropolis/resources, without which it stops)
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             for m in z.namelist():
@@ -117,6 +138,8 @@ def fetch(tree, name, log=print):
                     os.makedirs(os.path.dirname(out), exist_ok=True)
                     with open(out, "wb") as f:
                         f.write(z.read(m))
+    import skyline
+    skyline.place(os.path.join(folder(tree), name), data)
     log(f"{name} {version}: fetched{ported}")
 
 

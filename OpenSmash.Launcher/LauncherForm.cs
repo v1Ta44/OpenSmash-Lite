@@ -2955,6 +2955,7 @@ namespace OpenSmash.Launcher
             else if (id == "act:check") _ = CheckMods();
             else if (id == "act:share") { _sharePrompt = true; PlayPopup(); Invalidate(); }
             else if (id == "act:build") _ = BuildPlugins();
+            else if (id == "setup_training") _ = ManageLiteModsAsync(TrainingEnabled ? "disable" : "enable");
             else if (id == "act:open" && Directory.Exists(_modsDir))
                 Process.Start("explorer.exe", $"\"{_modsDir}\"");
             else if (id == "act:add") AddMod();
@@ -2985,7 +2986,7 @@ namespace OpenSmash.Launcher
                 if (_importSel >= 0 && _importSel < _foundEmulators.Count)
                     _ = ImportFromEmulator(_foundEmulators[_importSel]);
             }
-            else if (id == "setup_start") _ = FetchPlugins(false);
+            else if (id == "setup_start") _ = ManageLiteModsAsync("prepare");
             else if (id == "setup_again") _ = FetchPlugins(true);
             else if (id == "setup_add")
             {
@@ -3193,7 +3194,7 @@ namespace OpenSmash.Launcher
                 ShowSettingsSection(int.Parse(id.Substring(4)));
             }
             // Setup Modding hits
-            else if (id == "setup_start") _ = FetchPlugins(false);
+            else if (id == "setup_start") _ = ManageLiteModsAsync("prepare");
             else if (id == "setup_again") _ = FetchPlugins(true);
         }
 
@@ -4039,6 +4040,38 @@ namespace OpenSmash.Launcher
             PlayDone();
             Invalidate();
             if (why.Length > 0) UiLocale.Message(why, "OpenSmash");
+        }
+
+        bool TrainingEnabled => _mods.Any(m => m.Name == "TrainingModpack" && m.Enabled);
+
+        async Task ManageLiteModsAsync(string action)
+        {
+            if (_setupModding || _modsBusy) return;
+            if (_gameProcess != null && !_gameProcess.HasExited)
+            {
+                UiLocale.Message("Close the game before changing plugins.", "OpenSmash");
+                return;
+            }
+            _setupModding = true;
+            _setupProgress = 0;
+            _setupStep = action == "prepare" ? "Preparing core plugins" : "Updating Training Modpack";
+            _setupLog = "Checking files and preparing plugin DLLs...";
+            Invalidate();
+            try
+            {
+                var service = new OpenSmash.Core.LiteModPresets(_pythonExe, _repo);
+                var state = await service.RunAsync(action);
+                _setupProgress = 100;
+                _setupStep = "Ready";
+                _setupLog = $"Training Modpack {state.Version} {(state.Enabled ? "ON" : "OFF")}\n" + state.CoreSummary;
+            }
+            catch (Exception ex)
+            {
+                _setupStep = "Plugin preparation stopped";
+                _setupLog = ex.Message;
+                UiLocale.Message(ex.Message, "OpenSmash Mods");
+            }
+            finally { _setupModding = false; UpdateMods(); Invalidate(); }
         }
 
         async Task BuildPlugins()

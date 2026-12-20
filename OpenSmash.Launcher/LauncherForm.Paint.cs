@@ -1199,7 +1199,7 @@ namespace OpenSmash.Launcher
             PaintCard(g, "act:browse", x, cardY, cardW, cardH, 0, _keys && _sel == 0,
                 "GAMEBANANA", Theme.Text, Theme.Bg, "BROWSE MODS", "Find and install mods from GameBanana.");
             PaintCard(g, "act:setup", x + (cardW + gap), cardY, cardW, cardH, 1, _keys && _sel == 1,
-                "PLUGINS", Theme.Text, Theme.Bg, "PLUGINS", "Community plugins movesets and new characters are built on.");
+                "PLUGINS", Theme.Text, Theme.Bg, "PLUGINS", "Core plugins and Ultimate Training Modpack.");
             // (TRLLZR's mod manager ideas, NOTICE.md: conflicts, updates, shared lists - tools/os_mods.py)
             PaintCard(g, "act:check", x + 2 * (cardW + gap), cardY, cardW, cardH, 2, _keys && _sel == 2,
                 "CHECK", Theme.Text, Theme.Bg, "CONFLICTS & UPDATES", "Files two mods both change, and newer versions on GameBanana.");
@@ -1583,7 +1583,7 @@ namespace OpenSmash.Launcher
 
             {
                 var st = PushReveal(g, 0);
-                Theme.DrawWrapped(g, "The community plugins movesets and new characters are built on. Downloading them here is the same list OpenSmash Mods keeps under Settings.",
+                Theme.DrawWrapped(g, "Prepare verified core plugins or switch Ultimate Training Modpack v7.1.1 on or off. Missing game hooks require an explicit rebuild.",
                     FB(16 * s), A(Theme.Muted), x, ContentTop * s - 4 * s, cw, 52 * s);
                 PopFade(g, st);
             }
@@ -1638,11 +1638,20 @@ namespace OpenSmash.Launcher
                 var st = PushReveal(g, 4);
                 float bx = x, by = H - 104 * s, bh = 46 * s;
                 var f = FB(13 * s, true);
-                string a = "DOWNLOAD MISSING", b = "DOWNLOAD AGAIN", cbtn = "ADD PLUGINS";
+                string a = "PREPARE CORE", b = "DOWNLOAD AGAIN", cbtn = "ADD PLUGINS";
+                string training = TrainingEnabled ? "TRAINING ON  /  DISABLE" : "TRAINING OFF  /  ENABLE";
                 float wa = Theme.TextWidth(g, a, f, 1.3f * s) + 52 * s;
                 float wb = Theme.TextWidth(g, b, f, 1.3f * s) + 52 * s;
                 float wc = Theme.TextWidth(g, cbtn, f, 1.3f * s) + 52 * s;
-                bool busy = _setupModding;
+                float wt = Theme.TextWidth(g, training, f, 1.3f * s) + 52 * s;
+                bool busy = _setupModding || _modsBusy;
+                if (wa + wb + wc + wt + 36 * s > cw)
+                {
+                    a = "CORE"; b = "REFETCH"; cbtn = "ADD";
+                    training = TrainingEnabled ? "DISABLE TRAINING" : "ENABLE TRAINING";
+                    wa = wb = wc = (cw - 36 * s) / 5;
+                    wt = wa * 2;
+                }
                 Theme.ButtonAnimated(g, a, bx, by, wa, bh, s, true, Hov("setup_start", _hover == "setup_start"), !busy, 13 * s, _alpha, press: Press("setup_start"));
                 if (!busy) AddHit("setup_start", bx, by, wa, bh);
                 Theme.ButtonAnimated(g, b, bx + wa + 12 * s, by, wb, bh, s, false, Hov("setup_again", _hover == "setup_again"), !busy, 13 * s, _alpha, press: Press("setup_again"));
@@ -1650,6 +1659,9 @@ namespace OpenSmash.Launcher
                 float xc = bx + wa + 12 * s + wb + 12 * s;
                 Theme.ButtonAnimated(g, cbtn, xc, by, wc, bh, s, false, Hov("setup_add", _hover == "setup_add"), !busy, 13 * s, _alpha, press: Press("setup_add"));
                 if (!busy) AddHit("setup_add", xc, by, wc, bh);
+                float xt = xc + wc + 12 * s;
+                Theme.ButtonAnimated(g, training, xt, by, wt, bh, s, false, Hov("setup_training", _hover == "setup_training"), !busy, 13 * s, _alpha, press: Press("setup_training"));
+                if (!busy) AddHit("setup_training", xt, by, wt, bh);
                 PopFade(g, st);
             }
         }

@@ -1987,9 +1987,10 @@ static const RtModule *nro_by_index(u32 k) {
 }
 
 static int nro_linked(const RtModule *mod) {
-    for (u32 k = 0; k < rt_nro_count; k++)
-        if (!strcmp(rt_nro_modules[k]->name, mod->name) || !strcmp(rt_nro_modules[k]->build_id, mod->build_id))
-            return 1;
+    for (u32 k = 0; k < nro_count_all(); k++) {
+        const RtModule *other = nro_by_index(k);
+        if (!strcmp(other->name, mod->name) || !strcmp(other->build_id, mod->build_id)) return 1;
+    }
     return 0;
 }
 
