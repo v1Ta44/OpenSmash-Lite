@@ -19,6 +19,36 @@
 #include "gpu_d3d11.h"
 #include "gpu_renderer.h"
 #include "gpu_vk.h"
+#include "gpu_wait_budget.h"
+
+/* Called under the active renderer's lock. A burst of first uses shares the same
+ * deadline allowance, including both shader stages and Vulkan pipeline creation. */
+void gfx_shader_wait(volatile LONG *state, u64 frame) {
+    if (*state) return;
+    if (display_shader_complete()) {
+        while (!*state) SwitchToThread();
+        return;
+    }
+    static WaitBudget budget;
+    static int override_us = -1;
+    if (override_us == -1) {
+        const char *e = getenv("SSBU_SHADER_WAIT_US");
+        override_us = e && *e ? atoi(e) : -2;
+        if (override_us > 10000) override_us = 10000;
+        if (override_us < 0) override_us = -2;
+    }
+    budget.budget_ns = override_us >= 0 ? (u64)override_us * 1000 : 90000000ull / display_frame_rate();
+    if (budget.frame == frame && budget.spent_ns >= budget.budget_ns) return;
+    u64 start = rt_clock_ns(), until = wait_budget_until(&budget, frame, start, budget.budget_ns);
+    while (!*state && rt_clock_ns() < until) SwitchToThread();
+    wait_budget_spend(&budget, rt_clock_ns() - start);
+}
+
+double gfx_match_wait_seconds(void) {
+    const char *set = getenv("SSBU_SHADER_MATCH_WAIT");
+    double limit = set && *set ? atof(set) : 2.0;
+    return limit > 0 ? limit : 0;
+}
 
 static const GfxBackend D3D11 = {
     .clear = d3d11_clear,
@@ -163,12 +193,12 @@ int gfx_present_again(void) {
     if (gfx_backend.present == d3d11_present) return d3d11_present_again();
     return vk_present_again();
 }
-/* (hle_fight_test.c, as a match is set up and at its fight's first frame) the Vulkan warm start's groups: the match's
- * pipelines first, and waited for before the fight (gpu_vk.c). Nothing with Direct3D 11, whose prewarm has no groups. */
+/* (hle_fight_test.c, as a match is set up and at its fight's first frame) the active renderer's warm groups: the match's
+ * pipelines first, and waited for before the fight (gpu_vk.c). Direct3D uses their program keys. */
 static int vk_drawing(void) { return gfx_backend.present != start_present && gfx_backend.present != d3d11_present; }
-void gfx_match_want(unsigned long long key, int first) { if (vk_drawing()) vk_match_want(key, first); }
-void gfx_match_wait(void) { if (vk_drawing()) vk_match_wait(); }
-void gfx_warm_hint(unsigned long long key, int pick) { if (vk_drawing()) vk_warm_hint(key, pick); }
+void gfx_match_want(unsigned long long key, int first) { if (vk_drawing()) vk_match_want(key, first); else d3d11_match_want(key, first); }
+void gfx_match_wait(void) { if (vk_drawing()) vk_match_wait(); else d3d11_match_wait(); }
+void gfx_warm_hint(unsigned long long key, int pick) { if (vk_drawing()) vk_warm_hint(key, pick); else if (!pick) d3d11_match_want(key, 1); }
 /* (a wait of seconds on the game's thread - the match's shaders, gpu_vk.c vk_match_wait: called every few ms of it.
  * hle_rb_core.c's, online: this game goes on telling the others it is there and still loading) */
 void (*gfx_wait_hook)(void);

@@ -10,7 +10,7 @@
 python tools/glslang_lib.py --out build/lite-split/ssbu_glslang.dll
 dotnet publish OpenSmash.Launcher -c Release -o build/lite-launcher -p:Version=1.0.0
 python -m tools.packager split --jobs 12
-python -m tools.packager portable --version 1.0.0 --no-toolchain --no-shader-cache
+python -m tools.packager portable --version 1.0.0 --no-toolchain
 ```
 
 - `split` 复用已生成的 C 源码，需要 build/main、subsdk0、sdk 和 nro 下的 lua2cpp 模块未被 trim。先确认这份构建支持 Training。编译副本位于 build/lite-split，使用 recomp.py link --game-dll。游戏库只链接游戏模块。开发用 build/ssbu.exe 不参与替换。重新运行可复用对象文件和未改变的游戏库。
@@ -39,6 +39,15 @@ python -m tools.packager audit dist/releases/2.0.0
 | bootstrap | 仅显式传入 `--bootstrap` 时单独打包 OpenSmash.exe |
 
 **插件边界**。标准插件存在许可不明确或禁止再上传的情况。Training 使用针对游戏的匹配字节。二进制扫描无法证明每个 DLL 都可公开再分发。公开 ZIP 一律拒绝 NRO、插件 DLL、游戏库和 dump。需要同步已在本地合法生成的 DLL 时，在 release 命令加 `--plugin-digest training_modpack`，可重复。生成器只读取 build/lite-split/preset/build 的 DLL 散列和翻译输入指纹。测试机在升级前可将自己具备使用权的匹配文件放到 `portable/plugin-cache/<小写 SHA256>.dll`。只有指纹、散列和模块检查匹配才替换现有受管 DLL，缺缓存保留原 DLL。新 NRO 或需要新游戏挂钩的变更请制作新的私有基线。不会自动重链接游戏或修改自装 Mod。
+
+## 着色器准备与对局验证
+
+- 制作本地完整包时，构建机需要可用的 Windows 编译工具链。打包器会构建并检查 `build/shaderaot.exe`，同时检查 glslang。玩家使用 `--no-toolchain` 制作的包也可以运行增量预编译。工具与着色器缓存版本不符时需要重新制作本地完整包。
+- 默认只从本地缓存选取版本、文件名和头部检查通过的通用顶点及像素着色器，包括匹配 glslang 版本的 SPIR-V 和当前 DXBC。加 `--no-shader-cache` 可省去这批文件。驱动缓存、使用历史和完成标记均不迁移。首次准备会扫描并补齐缺项。完整包内可运行 `deps\python\python.exe tools\shader_aot.py --priority low`。
+- 公开更新白名单保持不变，排除预编译工具、游戏库、游戏着色器及缓存。旧包若缺少工具，应使用新私有基线验证。不要把本地补丁放入公开更新。
+- 游戏显示设置中的“着色器加载”可即时切换并保存到 `config/display.ini`。默认 `shader_mode = smooth` 按设置帧率共享每帧图形等待预算，60、120、240 FPS 分别为 1.5、0.75、0.375 毫秒。超时可略过当前绘制。`shader_mode = complete` 等待编译结束，遇到未缓存的变体可能长时间停顿。两种模式都保留真实编译失败的处理。
+- `SSBU_SHADER_WAIT_US` 可覆盖流畅模式的图形预算，0 关闭，最大 10000 微秒。两后端的 `SSBU_SHADER_MATCH_WAIT` 默认 2 秒，0 关闭对局等待。首次全量预编译及启动预热时间另计。
+- 在独立的测试目录分别使用 Direct3D 11 和 Vulkan。核对 `build/play.log` 的实际后端、预编译退出结果、`match shaders` 的就绪和缺失数、首次和再次释放同一招式的跳过绘制增量及帧时间。分别测试冷缓存、二次启动、角色或场景切换和联机加载。
 
 ## 更新和测试
 

@@ -379,17 +379,18 @@ class Pages(MenuTest):
     def test_other_pages_as_before(self):
         m = self.menu()
         m.key('ESC')
+        shader = ['Shader loading'] if sys.platform != 'darwin' else []
         renderer = ['Renderer'] if sys.platform != 'darwin' else []   # (#429: in sight, under Picture)
         display = ['Window', 'Window size', 'Render scale', 'Aspect ratio', 'Viewtype', *renderer, 'Frame pacing', 'Frame rate',
-                   'Motion between frames', 'Show advanced settings']
+                   'Motion between frames', *shader, 'Show advanced settings']
         self.assertEqual(m.labels(), display)   # (the everyday rows; the rest are behind the switch)
         m.key('DOWN', sum(1 for r in m.rows()[:m.labels().index('Frame pacing')] if r['kind'] != 0))   # (read-only rows are passed over)
         self.assertEqual(m.at()['label'], 'Frame pacing')   # (Viewtype is passed over at 16:9)
-        m.key('DOWN', 3)   # (Frame rate, Motion between frames)
+        m.key('DOWN', 3 + len(shader))   # (Frame rate, Motion between frames)
         self.assertEqual(m.at()['label'], 'Show advanced settings')
         m.key('RIGHT')
         display = ['Window', 'Window size', 'Render scale', 'Aspect ratio', 'Viewtype', *renderer, 'Frame pacing', 'Frame rate',
-                   'Motion between frames', 'Show advanced settings', 'Hide the mouse pointer', 'Timer position', 'Frames queued ahead', 'Frame rate in the corner'] + (['Graphics card'] if os.name == 'nt' else [])   # (the advanced rows under the switch)
+                   'Motion between frames', *shader, 'Show advanced settings', 'Hide the mouse pointer', 'Timer position', 'Frames queued ahead', 'Frame rate in the corner'] + (['Graphics card'] if os.name == 'nt' else [])   # (the advanced rows under the switch)
         self.assertEqual(m.labels(), display)   # (in sections: Window, Picture, Smoothness, Graphics)
         self.assertIn('show_advanced = 1', (m.dir / 'display.ini').read_text())
         m.type('2')
@@ -417,6 +418,18 @@ class Pages(MenuTest):
         self.assertEqual(m.labels(), ['Interface language', 'Game language', 'Volume', 'Restart the game', 'Quit the game', 'Esc / Home button', *keys, 'Game version', 'OpenSmash (recomp)', 'Launcher'])
 
     @unittest.skipIf(sys.platform == 'darwin', 'the Mac program has no Renderer row (Metal only)')
+    @unittest.skipIf(sys.platform == "darwin", "Metal uses its own renderer")
+    def test_shader_loading(self):
+        m = self.menu()
+        m.key('ESC')
+        at = m.labels().index('Shader loading')
+        m.key('DOWN', sum(1 for r in m.rows()[:at] if r['kind'] != 0))
+        self.assertEqual(m.at()['value'], 'Smooth')
+        for value in ('Complete', 'Smooth'):
+            m.key('RIGHT')
+            self.assertEqual(m.at()['value'], value)
+            self.assertIn('shader_mode = ' + value.lower(), (m.dir / 'display.ini').read_text())
+
     def test_renderer_row(self):
         """Display > Renderer: the system's own renderer (Windows: auto, then direct3d11), then Vulkan,
         saved in display.ini for the next start (runtime/renderer.h's names)."""

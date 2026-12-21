@@ -13,6 +13,9 @@
 typedef struct CbBinding { u64 address; u32 size; } CbBinding;   /* a bound constant buffer (GPU VA) */
 
 #ifndef __APPLE__
+void gfx_shader_wait(volatile LONG *state, u64 frame);
+double gfx_match_wait_seconds(void);
+
 /* The back end's entry points (the names below without gfx_), and its state the rest of the
  * runtime asks about: the watchdog's lock owner and last thread in, the compiler threads' work for
  * a crash report, and the swap chain's output for display pacing (gpu_display.c). */

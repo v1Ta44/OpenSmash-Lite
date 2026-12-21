@@ -345,6 +345,10 @@ static int serve_keys(Program *prog, u32 total, const char *dir) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--cache-versions")) {
+        printf("v%u g%u\n", SHADER_CACHE_DXBC_VERSION, SHADER_CACHE_SPV_VERSION);
+        return 0;
+    }
 #ifdef _WIN32
     if (argc == 2 && !strcmp(argv[1], "--spirv-version")) {
         char why[300];
@@ -502,5 +506,5 @@ int main(int argc, char **argv) {
     if (spirv_on) fprintf(stderr, "spirv: %u made, %u failures\n", count.spirv, count.spirv_failed);
     fprintf(stderr, "part %u/%u: %u keys; %u compiled, %u already cached, %u with jump tables (left out), %u fxc failures, %u not translated\n",
             part, parts, count.keys, count.compiled, count.existing, count.tables, count.failed, count.translate_failed);
-    return 0;
+    return count.failed || count.spirv_failed ? 1 : 0;
 }

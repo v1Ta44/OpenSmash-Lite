@@ -297,7 +297,25 @@ def write_pack(programs, path):
             f.write(blob)
 
 
-def build_tool(exe):
+def check_portable_tool(exe, root=ROOT):
+    """Packaged tools are matched by cache ABI, never by archive timestamps."""
+    with open(os.path.join(root, "runtime", "gpu_shader_cache.h"), encoding="utf-8") as f:
+        text = f.read()
+    spv = int(re.search(r"#define SHADER_CACHE_VERSION (\d+)", text).group(1)) * 100 + int(SPV_VERSION.search(text).group(1))
+    expected = f"v{dxbc_version(root)} g{spv}"
+    try:
+        result = subprocess.run([exe, "--cache-versions"], capture_output=True, text=True, timeout=15)
+        if result.returncode == 0 and result.stdout.strip() == expected:
+            return
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(f"Cannot start packaged shaderaot.exe ({error}). Repair the Lite installation.") from error
+    raise SystemExit(f"Expected shaderaot.exe for {expected}. Repair the Lite installation.")
+
+
+def build_tool(exe, *, packaging=False):
+    if not packaging and not LINUX and os.path.isfile(os.path.join(ROOT, "portable-manifest.json")):
+        check_portable_tool(exe, ROOT)
+        return
     sources = [os.path.join(ROOT, "tools", "shaderaot.c"), os.path.join(ROOT, "runtime", "gpu_shader.c")]
     headers = [os.path.join(ROOT, "runtime", n) for n in ("host.h", "gpu_shader.h", "gpu_shader_cache.h")]
     if LINUX:
@@ -553,6 +571,8 @@ def main():
 
 def prepare(a, tree, cache, t0):
     """main()'s whole-game preparation, with the lock held (PrepareLock) when the preparations are shared."""
+    exe = os.path.join(ROOT, "build-linux", "shaderaot") if LINUX else os.path.join(ROOT, "build", "shaderaot.exe")
+    build_tool(exe)  # Fail before scanning the game if the tool is missing or incompatible.
     arc = A.Arc(os.path.join(tree, "dump", "modules", "romfs.cfg"))
     read_errors = []
 
@@ -577,8 +597,6 @@ def prepare(a, tree, cache, t0):
     os.makedirs(work, exist_ok=True)
     pack = os.path.join(work, "programs.pack")
     write_pack(programs, pack)
-    exe = os.path.join(ROOT, "build-linux", "shaderaot") if LINUX else os.path.join(ROOT, "build", "shaderaot.exe")
-    build_tool(exe)
     global SPIRV
     SPIRV = spirv_names(exe)
     os.makedirs(cache, exist_ok=True)
@@ -624,7 +642,7 @@ def prepare(a, tree, cache, t0):
     else:
         state = "warmed" if warm_shaders(cache, a.rewarm) else "not warmed"
     print(f"done in {time.time() - t0:.0f} s; driver cache {state}")
-    return 0
+    return 0 if ok or a.dry or (os.environ.get("SSBU_SHADER_VULKAN_ONLY") == "1" and vulkan_ready(cache, SPIRV)) else 1
 
 
 def main_files(a):
@@ -703,7 +721,7 @@ def run_parts(exe, pack, cache, jobs):
         raise
     totals = totals_from_parts(parts)
     print(summary(totals) if totals else "\n".join(parts))
-    return all(p.returncode == 0 for p in procs)
+    return bool(totals) and not totals["failed"] and all(p.returncode == 0 for p in procs)
 
 
 def spirv_first():
@@ -728,7 +746,7 @@ def spirv_keys(cache, spirv):
 
 def run_spirv_pass(exe, pack, cache, keys, jobs):
     """The first pass (spirv_first): the keys without a SPIR-V file yet, through the same queue and workers, each
-    making only that file. True unless a worker died."""
+    making only that file. Compiler errors and lost workers leave the pass incomplete."""
     have = spirv_keys(cache, SPIRV)
     todo = [k for k in keys if not cached(k, have)]
     print(f"the Vulkan renderer's shaders first: {len(keys) - len(todo):,} of {len(keys):,} are there, {len(todo):,} to make "
@@ -744,7 +762,7 @@ def run_spirv_pass(exe, pack, cache, keys, jobs):
     totals = serve(exe, pack, cache, todo, jobs, {}, said_to_lock(Progress(sys.stdout, window=None)), popen=popen, paused=game_running)
     print(f"the Vulkan renderer's shaders: {totals['compiled']:,} made in {time.time() - t0:.0f} s"
           + (f", {totals['failed']:,} glslang could not make" if totals["failed"] else ""), flush=True)
-    return not totals["died"]
+    return not (totals["died"] or totals["failed"])
 
 
 PIPELINE_DONE = "vulkan_pipelines.done"   # (in the cache folder: the exe path whose driver cache pipeline_warm filled)
@@ -974,7 +992,7 @@ def run_queue(exe, pack, cache, jobs, dry):
             raise
         kept_said()
     print(summary(totals))
-    return not totals["died"]
+    return not (totals["died"] or totals["failed"])
 
 
 # ---- one preparation at a time: the launcher's background one and a game's own (runtime/gpu_vk.c prep_main) ----

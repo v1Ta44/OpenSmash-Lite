@@ -50,6 +50,11 @@ class RendererOption(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r.stdout.splitlines(), r.stderr.splitlines()
 
+    def test_shader_mode(self):
+        for ini, expected in ((None, 'smooth'), ('shader_mode = unknown', 'smooth'),
+                              ('shader_mode = complete', 'complete'), ('shader_mode = smooth', 'smooth')):
+            self.assertEqual(self.run_test('shader', ini=ini)[0], [expected])
+
     def test_high_refresh_only_in_offline_fights(self):
         for rate in ('60', '120', '240'):
             # Outside a fight, offline, menu open, online, link lost, fight over, next offline fight.

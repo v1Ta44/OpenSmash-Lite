@@ -3,6 +3,8 @@
 #pragma once
 #include "gpu_backend.h"
 
+void d3d11_match_want(u64 key, int first);
+void d3d11_match_wait(void);
 void d3d11_clear(const u32 *regs, u32 arg);
 void d3d11_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed);
 void d3d11_present(u64 guest, u32 width, u32 height);

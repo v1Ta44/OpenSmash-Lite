@@ -71,6 +71,7 @@ static struct {
     int timer;            /* TIMER_* (display.h): where a fight's timer is drawn */
 } cfg = {MODE_WINDOWED, 1280, 720, 3, 1, 1, 1, PACING_CLOCK, 0, "auto", 1.0f, 1.0, RENDERER_DEFAULT, "16:9", VIEW_HYBRID, 0, TIMER_RIGHT};
 
+static volatile LONG shader_complete;   /* default: smooth, share one short wait across the frame */
 static int cfg_runahead;   /* display.ini's runahead (display_runahead) */
 static int cfg_frame_rate = 60;   /* display.ini's frame_rate: 60, 120 or 240 (display_frame_rate) */
 static int cfg_motion;             /* display.ini's motion: 0 off, 1 interpolate, 2 extrapolate (display_motion) */
@@ -211,6 +212,8 @@ static const char DEFAULT_INI[] =
     ";           on this PC at its start, says what it found in its log, and draws as before.\n"
 #endif
     "renderer = " RENDERER_DEFAULT_NAME "\n"
+    "; shader_mode = smooth | complete (wait for first-use effects, may stall)\n"
+    "shader_mode = smooth\n"
 #endif
     ;
 
@@ -337,6 +340,7 @@ static BOOL CALLBACK load_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
         else if (!_stricmp(key, "gpu")) snprintf(cfg.gpu, sizeof cfg.gpu, "%s", value);
         else if (!_stricmp(key, "render_scale")) parse_render_scale(value);
         else if (!_stricmp(key, "renderer")) { parse_renderer(value, path); snprintf(renderer_line, sizeof renderer_line, "%s", value); }
+        else if (!_stricmp(key, "shader_mode")) display_set_shader_complete(!_stricmp(value, "complete"));
         else if (!_stricmp(key, "renderer_menu")) snprintf(renderer_menu, sizeof renderer_menu, "%s", value);
         else if (!_stricmp(key, "ui_language")) {}   /* (ui_locale.h reads it for the external menu) */
         else if (!_stricmp(key, "aspect")) snprintf(cfg.aspect, sizeof cfg.aspect, "%s", value);
@@ -452,6 +456,8 @@ Pacing display_pacing(void) { load(); return cfg.pacing; }
 const char *display_gpu(void) { load(); return cfg.gpu; }
 float display_render_scale(void) { load(); return cfg.render_scale; }
 int display_renderer(void) { load(); return cfg.renderer; }
+int display_shader_complete(void) { load(); return shader_complete != 0; }
+void display_set_shader_complete(int complete) { InterlockedExchange(&shader_complete, !!complete); }
 /* The picture shape (display.ini aspect, SSBU_ASPECT over it): "W:H", a number, or auto (the primary
  * monitor's shape); 16:9 for anything not wider, at most 32:9 (the widest supported). 16:9 for online
  * matches (display_aspect_take) and, for the whole session, on macOS (Metal not ported yet): display_shape_locked. */

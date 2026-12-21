@@ -233,7 +233,7 @@ enum {
     R_NET_STATUS, R_NET_COPY_CODE, R_NET_MODE, R_NET_CODE, R_NET_SERVER, R_NET_NAME, R_NET_DIRECT, R_NET_PROTOCOL,
     R_LOBBY, R_MATCH_FIND, R_MATCH_CANCEL, R_ROOMS,
     R_UI_LANGUAGE, R_LANGUAGE, R_VOLUME, R_UW_ONLINE, R_OPEN_LOGS, R_RESTART, R_QUIT, R_REMAP_BACK, R_MODS_STATE, R_MOD_CODE, R_MODS_OFF, R_LAN_ROOMS,
-    R_KEYS, R_KEYS_BACK, R_KEYS_RESET, R_RENDERER, R_ROOMS_PREV, R_ROOMS_NEXT, R_ROOMS_GAME_PAGE, R_RUNAHEAD, R_NET_ROLLBACK, R_NET_DELAY, R_NET_REGION,
+    R_KEYS, R_KEYS_BACK, R_KEYS_RESET, R_SHADER_MODE, R_RENDERER, R_ROOMS_PREV, R_ROOMS_NEXT, R_ROOMS_GAME_PAGE, R_RUNAHEAD, R_NET_ROLLBACK, R_NET_DELAY, R_NET_REGION,
     R_FRAMERATE, R_MOTION,
     R_YUZU_SERVER, R_YUZU_PORT, R_YUZU_NICKNAME, R_YUZU_PASSWORD, R_YUZU_PROFILE, R_YUZU_CONNECT, R_YUZU_DISCONNECT, R_YUZU_OPEN_PANEL,
     R_PADSEL_FIRST = 300, /* + the controller's place (PAD_SLOTS at most): opens its settings */
@@ -1366,6 +1366,9 @@ static void build(void)
             snprintf(r->value, sizeof r->value, "auto (%s)", gfx_renderer() == RENDERER_VULKAN ? "Vulkan" : "Direct3D 11");
 #endif
         note_env(r, "SSBU_RENDERER");
+        r = add(R_SHADER_MODE, K_CHOICE, W_NOW, "Shader loading",
+                "Smooth limits first-use waits per frame. Some effects can appear late. Complete waits for shaders and pipelines before drawing and can pause play.");
+        snprintf(r->value, sizeof r->value, "%s", ui_text(display_shader_complete() ? "Complete" : "Smooth"));
 #endif
         break;
     case P_PADS:
@@ -1815,7 +1818,7 @@ static void build(void)
             {H, "Window"}, {R_WINDOW, 0}, {R_SIZE, 0},
             {H, "Picture"}, {R_SCALE, 0}, {R_ASPECT, 0}, {R_VIEW, 0}, {R_RENDERER, 0}, /* (#429: the renderer in sight, not behind the switch -
                                                                           * Direct3D 11 is the way out when Vulkan draws wrong on a card) */
-            {H, "Smoothness"}, {R_PACING, 0}, {R_FRAMERATE, 0}, {R_MOTION, 0},
+            {H, "Smoothness"}, {R_PACING, 0}, {R_FRAMERATE, 0}, {R_MOTION, 0}, {R_SHADER_MODE, 0},
             {H, "Advanced"}, {R_ADVANCED, 0}, /* (the switch, and under it the rows it shows) */
             {R_CURSOR, 0}, {R_TIMER, 0}, {R_LATENCY, 0}, {R_RUNAHEAD, 0}, {R_OVERLAY, 0}, {R_GPU, 0}};
         static unsigned char used[MENU_ROWS];
@@ -2230,6 +2233,12 @@ static void change(const Row *row, int dir)
         int i = cycle(display_view(), 3, dir);
         set_display("view", VIEWS[i]);
         display_set_view(i);
+        break;
+    }
+    case R_SHADER_MODE: {
+        int complete = !display_shader_complete();
+        set_display("shader_mode", complete ? "complete" : "smooth");
+        display_set_shader_complete(complete);
         break;
     }
     case R_RENDERER:

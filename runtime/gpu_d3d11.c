@@ -1049,6 +1049,7 @@ typedef struct Shader {
     volatile LONG queued;  /* in a compiler queue: bumped to the front when its draw waits for it */
     int cached;            /* an earlier run compiled it (its job is a load) */
     u64 asked_ms;          /* when a draw first asked for it (GetTickCount64), for the first-use log */
+    int match_job;          /* separate from the boot progress and warm marker */
     struct Prewarm *prewarm;   /* a prewarm job (not a shader of the game yet): the entry it fills */
     int drawn;             /* a draw (or launch) has used it: its first one was timed (first_draw_done) */
     u64 used;              /* the frame (gfx_stat_presented) a draw last asked for it */
@@ -1231,11 +1232,20 @@ static int create_noted(struct Compiler *me, Shader *s, const void *code, size_t
  * only the played programs below that. The first start after a warm pass (warm.done) still makes
  * the whole cache once and writes prewarm-all.done; that once is about 22 s and 4.2 GB for
  * 65,000 here. Native Direct3D on Windows keeps the played-only default. */
-typedef struct Prewarm { u64 hash, table_hash; u32 vs_outputs, outputs; int stage; LONG state; void *obj; } Prewarm;
+typedef struct Prewarm { u64 hash, table_hash; u32 vs_outputs, outputs; int stage; LONG state; void *obj; u32 match; } Prewarm;
 enum { PW_EMPTY, PW_QUEUED, PW_LOADING, PW_READY, PW_TAKEN, PW_FAILED };
 #define PREWARM_SLOTS 131072
 static Prewarm *volatile prewarm_table;
 static SRWLOCK prewarm_lock = SRWLOCK_INIT;
+/* Extra match residents, renewed when the stage or lineup changes (under prewarm_lock). */
+static Prewarm *match_pool[256];
+static u32 match_generation;
+static void match_forget(Prewarm *p) {   /* under prewarm_lock */
+    if (!p || !p->match) return;
+    for (u32 i = 0; i < sizeof match_pool / sizeof *match_pool; i++)
+        if (match_pool[i] == p) { match_pool[i] = NULL; break; }
+    p->match = 0;
+}
 static volatile LONG prewarm_total, prewarm_done, prewarm_ready, prewarm_taken, prewarm_over;
 static volatile u64 prewarm_finished_at;   /* (when the last prewarm job finished) */
 static u64 prewarm_t0, prewarm_bytes0;
@@ -1404,6 +1414,7 @@ static void *prewarm_take(const Shader *s) {
     AcquireSRWLockExclusive(&prewarm_lock);
     Prewarm *p = prewarm_slot(s->stage, s->hash, s->vs_outputs, s->table_hash, 0);
     if (p && p->state == PW_READY) { obj = p->obj; p->obj = NULL; prewarm_taken++; }
+    match_forget(p);
     if (p && p->state != PW_FAILED) p->state = PW_TAKEN;
     ReleaseSRWLockExclusive(&prewarm_lock);
     return obj;
@@ -1432,7 +1443,7 @@ static void prewarm_job(struct Compiler *me, Shader *s) {
     Prewarm *p = s->prewarm;
     AcquireSRWLockExclusive(&prewarm_lock);
     int go = p->state == PW_QUEUED;
-    if (go && prewarm_budget && private_bytes() > prewarm_bytes0 + prewarm_budget) {   /* (over the budget: left to the game's own load) */
+    if (go && !s->match_job && prewarm_budget && private_bytes() > prewarm_bytes0 + prewarm_budget) {   /* (over the budget: left to the game's own load) */
         go = 0;
         p->state = PW_FAILED;
         prewarm_over++;
@@ -1466,12 +1477,16 @@ static void prewarm_job(struct Compiler *me, Shader *s) {
         p->obj = obj;
         p->state = obj ? PW_READY : PW_FAILED;
         if (obj) prewarm_ready++;
-        else failed = 1;
+        else {
+            failed = 1;
+            match_forget(p);
+        }
         obj = NULL;
     }
     ReleaseSRWLockExclusive(&prewarm_lock);
-    if (failed) fprintf(stderr, "[gfx] prewarm: %s failed; left to first use\n", s->name);
+    if (failed && !s->match_job) fprintf(stderr, "[gfx] prewarm: %s failed; left to first use\n", s->name);
     if (obj) IUnknown_Release((IUnknown *)obj);   /* the game loaded its own meanwhile */
+    if (s->match_job) return;
     if (InterlockedIncrement(&prewarm_done) == prewarm_total) {
         prewarm_finished_at = GetTickCount64();
         if (prewarm_mark_wanted) {
@@ -1862,6 +1877,148 @@ static void prewarm_gate(void) {
             ncompilers - 1 + nhelp, prewarm_done < prewarm_total ? " (SSBU_SHADER_PREWARM_WAIT: the rest go on behind the game)" : "");
 }
 
+/* Match selection uses the same portable shader keys as pipeline_sweep.record_programs.
+ * Read only the versioned prefix of shipped records, never an adapter's saved pipeline data.
+ * Build this index on the prewarm thread so the selection hooks do no file I/O. */
+typedef struct MatchProgram { u64 hash, tables; u32 outputs, stage; } MatchProgram;
+typedef struct MatchRecord { u32 kind, sum; MatchProgram prog[2]; } MatchRecord;
+typedef struct MatchRef { u64 key; MatchRecord *record; } MatchRef;
+static MatchRef *match_refs;
+static volatile LONG match_count;
+static int match_order(const void *a, const void *b) {
+    u32 x = ((const MatchRecord *)a)->sum, y = ((const MatchRecord *)b)->sum;
+    return x < y ? -1 : x > y;
+}
+static void match_index(void) {
+    FILE *f = fopen("media/vulkan_pipelines.warm", "rb");
+    if (!f) return;
+    u32 h[8];
+    MatchRecord *records = NULL;
+    u32 n = 0;
+    if (fread(h, 1, sizeof h, f) == sizeof h && !memcmp(h, "OSVKWRM", 8) &&
+        h[6] == 1 && h[2] == sizeof(MatchRecord) + h[3] && h[3] <= 4096 &&
+        (records = calloc(32768, sizeof *records))) {
+        unsigned char record[sizeof(MatchRecord) + 4096];
+        while (n < 32768 && fread(record, h[2], 1, f) == 1)
+            memcpy(&records[n++], record, sizeof(MatchRecord));
+    }
+    fclose(f);
+    if (!n || !(f = fopen("media/vulkan_pipelines.groups", "r"))) { free(records); return; }
+    qsort(records, n, sizeof *records, match_order);
+    MatchRef *refs = calloc(32768, sizeof *refs);
+    char line[2048], kind[16];
+    LONG count = 0;
+    while (refs && count < 32768 && fgets(line, sizeof line, f)) {
+        unsigned long long key;
+        int pos;
+        if (sscanf(line, "%15s %llx%n", kind, &key, &pos) != 2 ||
+            (strcmp(kind, "fighter") && strcmp(kind, "stage"))) continue;
+        char *at = line + pos, *end;
+        while (count < 32768) {
+            MatchRecord query = {0};
+            query.sum = (u32)strtoul(at, &end, 16);
+            if (end == at) break;
+            at = end;
+            MatchRecord *r = bsearch(&query, records, n, sizeof *records, match_order);
+            if (r && r->kind == 1) refs[count++] = (MatchRef){key, r};
+        }
+    }
+    fclose(f);
+    if (!count) { free(records); free(refs); return; }
+    match_refs = refs;
+    InterlockedExchange(&match_count, count);
+}
+
+/* One game's thread submits the selections and waits. Workers publish through prewarm_lock.
+ * Boot's memory delta includes the entire running game by now. Bound extra residents separately
+ * (at most 256, fewer on a small budget), and release a slot as soon as a draw takes it. */
+static Prewarm *match_wanted[2048];
+static u32 match_wanted_n;
+void d3d11_match_want(u64 key, int first) {
+    if (first) { match_wanted_n = 0; match_generation++; }
+    if (!match_generation) match_generation = 1;
+    LONG count = match_count;
+    if (!key || !count || !prewarm_table || ncompilers < 2) return;
+    Shader *head = NULL, *tail = NULL;
+    u32 cap = !prewarm_budget || prewarm_budget >= (2048ull << 20) ? 256 : (u32)(prewarm_budget >> 23);
+    for (LONG i = 0; i < count; i++) {
+        if (match_refs[i].key != key) continue;
+        for (int j = 0; j < 2; j++) {
+            MatchProgram k = match_refs[i].record->prog[j];
+            if (k.stage != SHADER_VERTEX && k.stage != SHADER_PIXEL) continue;
+            AcquireSRWLockExclusive(&prewarm_lock);
+            Prewarm *p = prewarm_slot(k.stage, k.hash, k.outputs, k.tables, 1);
+            IUnknown *discard = NULL;
+            if (p && p->match) p->match = match_generation;
+            if (p && (p->state == PW_EMPTY || p->state == PW_FAILED)) {
+                u32 slot = 0, old = cap;
+                while (slot < cap && match_pool[slot] && match_pool[slot]->match) {
+                    Prewarm *resident = match_pool[slot];
+                    if (resident->match != match_generation && resident->state == PW_READY) old = slot;
+                    slot++;
+                }
+                if (slot == cap) slot = old;
+                Shader *s = slot < cap ? calloc(1, sizeof *s) : NULL;
+                if (s) {
+                    Prewarm *resident = match_pool[slot];
+                    if (resident && resident->match) {
+                        discard = resident->obj;
+                        resident->obj = NULL;
+                        resident->match = 0;
+                        resident->state = PW_FAILED;
+                        prewarm_ready--;
+                    }
+                    match_pool[slot] = p;
+                    s->hash = k.hash; s->table_hash = k.tables; s->vs_outputs = k.outputs; s->stage = k.stage;
+                    snprintf(s->name, sizeof s->name, "%s_%016llx", j ? "ps" : "vs", (unsigned long long)k.hash);
+                    s->match_job = 1; s->prewarm = p;
+                    p->state = PW_QUEUED; p->match = match_generation;
+                    if (tail) tail->next_job = s; else head = s;
+                    tail = s;
+                } else p->state = PW_FAILED;
+            }
+            ReleaseSRWLockExclusive(&prewarm_lock);
+            if (discard) IUnknown_Release(discard);
+            if (!p || match_wanted_n >= 2048) continue;
+            u32 a = 0;
+            while (a < match_wanted_n && match_wanted[a] != p) a++;
+            if (a == match_wanted_n) match_wanted[match_wanted_n++] = p;
+        }
+    }
+    if (head) {
+        AcquireSRWLockExclusive(&jobs_lock);
+        tail->next_job = job_queue[2].head;
+        if (!job_queue[2].tail) job_queue[2].tail = tail;
+        job_queue[2].head = head;
+        ReleaseSRWLockExclusive(&jobs_lock);
+        WakeAllConditionVariable(&jobs_cv);
+    }
+}
+
+void d3d11_match_wait(void) {
+    if (!match_wanted_n) return;
+    u64 start = GetTickCount64();
+    double limit = gfx_match_wait_seconds();
+    u32 pending, ready;
+    for (;;) {
+        pending = ready = 0;
+        AcquireSRWLockShared(&prewarm_lock);
+        for (u32 i = 0; i < match_wanted_n; i++) {
+            LONG state = match_wanted[i]->state;
+            if (state == PW_QUEUED || state == PW_LOADING) pending++;
+            if (state == PW_READY || state == PW_TAKEN) ready++;
+        }
+        ReleaseSRWLockShared(&prewarm_lock);
+        if (!pending || (GetTickCount64() - start) >= limit * 1000) break;
+        extern void (*gfx_wait_hook)(void);
+        if (gfx_wait_hook) gfx_wait_hook();
+        Sleep(5);
+    }
+    fprintf(stderr, "[gfx] match shaders: %u ready or taken, %u pending, %u unavailable after %llu ms\n",
+            ready, pending, match_wanted_n - ready - pending, (unsigned long long)(GetTickCount64() - start));
+    match_wanted_n = 0;
+}
+
 /* (a thread of its own, at start) every file of the disk cache into the prewarm queue */
 static DWORD WINAPI prewarm_main(void *unused) {
     (void)unused;
@@ -1959,6 +2116,7 @@ static DWORD WINAPI prewarm_main(void *unused) {
     u32 listed = 0, shipped = 0, common_listed = 0, common = 0;
     if (table && order) common = prewarm_queue_common(&head, &tail, &order, &order_cap, &queued, &common_listed);
     if (table && order) shipped = prewarm_queue_list(&head, &tail, &order, &order_cap, &queued, &listed);
+    if (table && prewarm_list_total()) match_index();
     if (!queued) { free(order); InterlockedExchange(&prewarm_listed, 2); return 0; }
     prewarm_total = (LONG)queued;
     InterlockedExchange(&prewarm_listed, 1);
@@ -3232,7 +3390,7 @@ static void enqueue_shader(Shader *s) {
     WakeConditionVariable(&jobs_cv);
 }
 
-/* A draw waits for its programs (wait_cached_shader, below): while it does, its program goes to
+/* A draw waits for its programs (wait_graphics_shader, below): while it does, its program goes to
  * the front of the loads' queue - the whole first frame's programs would otherwise queue behind
  * one another, each draw waiting for the ones before it to be made. */
 static void bump_shader(Shader *s) {
@@ -3343,7 +3501,8 @@ static Shader *touched(Shader *s, const ShaderSrc *o) {
         enqueue_shader(s);
         /* waited for, as get_shader_ex does for a program that was compiled before: a skipped draw flickers,
          * a skipped launch leaves skinned vertices unwritten for a frame */
-        for (u64 until = GetTickCount64() + 250; s->state == 0 && GetTickCount64() < until;) SwitchToThread();
+        if (s->stage == SHADER_COMPUTE)
+            for (u64 until = GetTickCount64() + 250; s->state == 0 && GetTickCount64() < until;) SwitchToThread();
     }
     return s;
 }
@@ -3434,10 +3593,11 @@ typedef struct { u64 t; double ms; } WaitSample;
 static WaitSample wait_samples[64];
 static u32 wait_samples_n;
 
-static void wait_logged(u64 waited_ms, int stage, const char *name) {
+static void wait_logged(double waited_ms, int stage, const char *name) {
+    if (waited_ms <= 0) return;
     { void perf_shader_wait(double ms); perf_shader_wait((double)waited_ms); }   /* (debug_perf_session.c) */
     if (waited_ms > 4)
-        fprintf(stderr, "[gfx] waited %llu ms for cached %s %s\n", (unsigned long long)waited_ms,
+        fprintf(stderr, "[gfx] waited %.2f ms for %s %s\n", waited_ms,
                 stage == SHADER_COMPUTE ? "cs" : stage == SHADER_VERTEX ? "vs" : "ps", name);
     u64 now = GetTickCount64();
     u32 keep = 0;
@@ -3587,36 +3747,20 @@ static Shader *find_shader_ex(u64 g, int stage, u32 vs_outputs, const CbBinding 
     return s;
 }
 
-/* A cached graphics program is waited for instead of skipped: the file is on the disk and (under
- * DXVK) its shader cache has it, so the wait is the cache read and the object's making, not a
- * compile. It is called after both of a draw's programs are enqueued (d3d11_draw), so their
- * making overlaps; the optional alpha-test variant is not waited for (the plain one draws
- * meanwhile). A program not in the cache is not waited for: that would be a full compile. */
-static void wait_cached_shader(Shader *s, int stage) {
-    if (!s || s->state != 0) return;   /* (ready or failed: nothing to wait for) */
-    if (!on_dxvk()) return;   /* (native Direct3D: its programs are made before the first frame, prewarm_gate) */
-    if (!s->cached) {   /* not in the cache: a full compile; its first draws are skipped until it is ready */
-        static char seen[64][32];
-        static u32 nseen;
-        for (u32 i = 0; i < nseen && i < 64; i++)
-            if (!memcmp(seen[i], s->name, sizeof seen[i])) return;
-        if (nseen < 64) { memcpy(seen[nseen++], s->name, sizeof seen[0]); }
-        fprintf(stderr, "[gfx] %s %s is not in the shader cache: a full compile; its first draws are skipped\n",
-                stage == SHADER_VERTEX ? "vs" : "ps", s->name);
-        return;
-    }
-    u64 t0 = GetTickCount64();
-    bump_shader(s);   /* (its draw waits: it goes ahead of the loads queued before it) */
-    /* DXVK's loads measured well inside 50 ms; native Direct3D's (the first-use logs) reached
-     * 140 ms on a cold disk, so give them upstream's 250 ms budget. */
-    u64 until = t0 + (on_dxvk() ? 50 : 250);
-    for (; s->state == 0 && GetTickCount64() < until;) SwitchToThread();
-    wait_logged(GetTickCount64() - t0, stage, s->name);
+/* Queue both stages before waiting. Cold compiles and cache reads share the frame allowance. */
+static void wait_graphics_shader(Shader *s) {
+    if (!s || s->state) return;
+    if (s->cached) bump_shader(s);
+    u64 t0 = rt_clock_ns();
+    gfx_shader_wait(&s->state, gfx_stat_presented);
+    double ms = (rt_clock_ns() - t0) / 1e6;
+    if (ms >= 0.01) wait_logged(ms, s->stage, s->name);
 }
 
 /* The ready shader for the program at guest address g, or NULL while it compiles. */
 static Shader *get_shader_ex(u64 g, int stage, u32 vs_outputs, const CbBinding *stage_cb, const u32 *local, u32 shared) {
     Shader *s = find_shader_ex(g, stage, vs_outputs, stage_cb, local, shared, 0);
+    if (s && !s->state && display_shader_complete()) gfx_shader_wait(&s->state, gfx_stat_presented);
     return s && s->state == 1 ? s : NULL;
 }
 
@@ -5799,8 +5943,9 @@ void d3d11_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
     Shader *pa_e = alpha_func != D3D11_COMPARISON_ALWAYS && ps_e && ps_e->state != 2 && (ps_e->info.color_mask & 1)
                  ? find_shader_ex(ps_g, SHADER_PIXEL, vs_e->info.outputs, cb[STAGE_FRAGMENT], NULL, 0, 1) : NULL;
     /* all of the draw's programs are queued now: wait for the two it needs together */
-    wait_cached_shader(vs_e, SHADER_VERTEX);
-    wait_cached_shader(ps_e, SHADER_PIXEL);
+    wait_graphics_shader(vs_e);
+    if (pa_e && display_shader_complete()) wait_graphics_shader(pa_e);
+    if (!pa_e || pa_e->state != 1) wait_graphics_shader(ps_e);
     Shader *vs = vs_e && vs_e->state == 1 ? vs_e : NULL;
     Shader *ps = pa_e && pa_e->state == 1 ? pa_e : ps_e && ps_e->state == 1 ? ps_e : NULL;
     /* no fragment stage (depth only: shadow maps, depth pre-passes) draws with no pixel shader */

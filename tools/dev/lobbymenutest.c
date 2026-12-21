@@ -114,6 +114,9 @@ int display_motion(void) { return motion_saved; }
 void display_set_motion(int mode) { motion_saved = mode; }
 int kernel_rb_switch(void) { return 0; }
 void display_set_render_scale(float scale) { (void)scale; }
+static int shader_mode;
+int display_shader_complete(void) { return shader_mode; }
+void display_set_shader_complete(int complete) { shader_mode = complete; }
 void display_set_renderer(int renderer) { renderer_saved = renderer; }
 void display_set_gpu(const char *gpu) { (void)gpu; }
 int display_renderer(void) { return RENDERER_DEFAULT; }   /* (the setting this start began with: auto, which drew with Direct3D 11) */

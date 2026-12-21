@@ -52,6 +52,7 @@ int main(int argc, char **argv) {
                    cfg.mode, cfg.width, cfg.height, (int)cfg.pacing, cfg.latency, cfg.hide_cursor, cfg.overlay, cfg.render_scale,
                    renderer_name(cfg.renderer), cfg.aspect, cfg.view, cfg.uw_online, cfg.timer, cfg.gpu);
         } else if (!strcmp(argv[i], "chosen")) printf("chosen %s\n", renderer_name(display_renderer()));
+        else if (!strcmp(argv[i], "shader")) puts(display_shader_complete() ? "complete" : "smooth");
         else if (!strcmp(argv[i], "start")) printf("start %s\n", renderer_name(gfx_renderer_start(NULL)));
         else if (!strcmp(argv[i], "default")) fputs(display_default_ini(), stdout);
         else if (!strcmp(argv[i], "mode") && i + 1 < argc) display_set_mode(atoi(argv[++i]));

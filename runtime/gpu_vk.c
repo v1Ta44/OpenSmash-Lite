@@ -2252,8 +2252,7 @@ static void makers_start(void) {
     if (!nmakers) fprintf(stderr, "[vulkan] no compiler workers could start; compiling synchronously\n");
 }
 
-/* SSBU_VK_WAIT=1: draws wait for their shaders and pipelines instead (every draw drawn: pictures to
- * compare with Direct3D 11's, which waits the same way with SSBU_SHADER_WAIT... when it has it). */
+/* Legacy diagnostic override, independent of the live menu setting. */
 static int wait_makes(void) {
     static int v = -1;
     if (v < 0) v = getenv("SSBU_VK_WAIT") && atoi(getenv("SSBU_VK_WAIT")) != 0;
@@ -2849,22 +2848,32 @@ static VShader *find_shader_new(u64 g, int stage, u32 vs_outputs, const CbBindin
     s->job.run = shader_job;
     job_add(&s->job);
     u64 t_translated = t_new, t_wait_start = rt_clock_ns();
+    /* Report the actual warm-list lookup, including the shader's jump table when known. */
     int warm_state = -1;
     if (wait_makes()) wait_for(&s->state);
+    else if (display_shader_complete() || (stage != SHADER_COMPUTE && !alpha_tested))
+        gfx_shader_wait(&s->state, gfx_stat_presented);
     else if (stage == SHADER_COMPUTE) {
         /* (as before: a compute program is waited for up to 250 ms - a skipped launch leaves its outputs, skinned
-         * vertices and learned stores, unwritten for a frame; draws are not waited for) */
+         * vertices and learned stores, unwritten for a frame; graphics waits have a separate frame budget) */
         for (u64 until = rt_clock_ns() + 250000000ull; !s->state && rt_clock_ns() < until;) SwitchToThread();
     }
     if (vk_gated) {
         u64 t_done = rt_clock_ns();
-        make_note_shader(s, 0, (t_done - t_new) / 1e6, (t_translated - t_new) / 1e6,
+        if (s->glslang && s->state == 1) {
+            WarmShader *w = warm_find(&(WarmKey){s->hash, s->table_hash, s->vs_outputs, (u32)s->stage});
+            if (w) warm_state = (int)w->state;
+        }
+        make_note_shader(s, warm_state >= 0, (t_done - t_new) / 1e6, (t_translated - t_new) / 1e6,
                          (t_wait_start - t_translated) / 1e6, (t_done - t_wait_start) / 1e6, warm_state);
     }
     return s;
 }
 static VShader *find_shader_ex(u64 g, int stage, u32 vs_outputs, const CbBinding *stage_cb, int alpha_tested, const u32 *local, u32 shared) {
     VShader *s = find_shader_new(g, stage, vs_outputs, stage_cb, alpha_tested, local, shared);
+    /* Includes hits on an in-flight job from a previous frame. The plain variant can cover alpha in smooth mode. */
+    if (s && !s->state && (display_shader_complete() || (stage != SHADER_COMPUTE && !alpha_tested)))
+        gfx_shader_wait(&s->state, gfx_stat_presented);
     return s;
 }
 static VShader *find_shader(u64 g, int stage, u32 vs_outputs, const CbBinding *stage_cb, int alpha_tested) {
@@ -3638,7 +3647,10 @@ static VkPipeline get_pipeline(const PipeKey *k, const VShader *vs, const VShade
     else if (e->warm && !e->used) { e->used = 1; vk_stat_warm_used++; vk_first_uses++; }
     u64 t_wait = rt_clock_ns();
     int first_wait = e->state == 0 && (made || !e->waited);
-    if (e->state == 0 && wait_makes()) wait_for(&e->state);
+    if (!e->state) {
+        if (wait_makes()) wait_for(&e->state);
+        else gfx_shader_wait(&e->state, gfx_stat_presented);
+    }
     if (vk_gated && (made || first_wait)) make_note_pipe(e, made, (rt_clock_ns() - t_wait) / 1e6);
     return e->state == 1 ? e->pipe : VK_NULL_HANDLE;
 }
@@ -3937,7 +3949,7 @@ typedef struct WarmGroup {
     u64 key, key2;   /* (the fighter's or stage's hash40; a pair's stage and fighter, 0 for the stage alone) */
     u32 kind, n, cap;
     u32 *idx;
-    volatile LONG next, done;
+    volatile LONG next, done, ready;  /* processed includes missing inputs, ready excludes them */
     volatile LONG wanted;           /* (the want sequence number of the match that wants it; 0: none) */
     volatile LONG likely;           /* (> 0: made after common, the highest first: picks, the stage screen's choice) */
     volatile LONG want_a, want_b;   /* (a pair's: the sequence numbers its stage and its fighter were wanted with) */
@@ -4362,7 +4374,8 @@ static int prep_run(const char *root) {
     ResumeThread(pi.hThread);
     /* Its output until it has ended and what it wrote is read: not until the pipe closes, which a worker of its still
      * holding the write end would put off for ever (they go with the job, closed below). */
-    char chunk[4096], line[600];
+    char chunk[4096], line[600], tail[8][600];
+    unsigned lines = 0;
     size_t used = 0;
     for (int ended = 0;;) {
         DWORD avail = 0, got = 0;
@@ -4378,13 +4391,13 @@ static int prep_run(const char *root) {
             if (ch == '\n' || used + 1 >= sizeof line) {   /* (a line, or a longer one cut: then ch starts the next) */
                 line[used] = 0;
                 if (used && line[used - 1] == '\r') line[used - 1] = 0;
-                if (used) prep_note_from(line);
+                if (used) { prep_note_from(line); memcpy(tail[lines++ % 8], line, used + 1); }
                 used = 0;
             }
             if (ch != '\n') line[used++] = ch;
         }
     }
-    if (used) { line[used] = 0; prep_note_from(line); }
+    if (used) { line[used] = 0; prep_note_from(line); memcpy(tail[lines++ % 8], line, used + 1); }
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
@@ -4393,6 +4406,9 @@ static int prep_run(const char *root) {
     CloseHandle(pi.hProcess);
     if (job) CloseHandle(job);
     int ready = shader_cache_prepared();
+    if (!ready || code)
+        for (unsigned i = lines > 8 ? lines - 8 : 0; i < lines; i++)
+            fprintf(stderr, "[vulkan] shader_aot: %s\n", tail[i % 8]);
     fprintf(stderr, "[vulkan] preparing shaders: the tool ended with code %lu: %s\n", (unsigned long)code,
             ready ? "the cache is ready" : "the cache is still incomplete (the next start goes on, what is done stays done)");
     return ready;
@@ -4413,10 +4429,11 @@ static DWORD WINAPI prep_main(void *arg) {
     else if (prep_tool(root, sizeof root)) {
         if (prep_shared() && waits == INVALID_HANDLE_VALUE) waits = prep_waits_open();
         prep_tries(1);
-        if (prep_run(root)) prep_tries(-1);
+        prep_run(root);
     } else fprintf(stderr, "[vulkan] preparing shaders: tools\\shader_aot.py is not here, so the game translates each program at its first use\n");
     if (waits != INVALID_HANDLE_VALUE) CloseHandle(waits);
     display_loading_note(NULL);
+    if (shader_cache_prepared()) prep_tries(-1);
     InterlockedExchange(&prep_state, 2);
     watchdog_pause(0);
     return 0;
@@ -4437,6 +4454,21 @@ static int prep_tries(int add) {
         if (fscanf(f, "%47s %d", have, &n) != 2 || strcmp(have, want)) n = 0;   /* (another translator's: from 0 again) */
         fclose(f);
     }
+#ifdef _WIN32
+    /* A repaired helper or script gets another attempt even if two older runs failed. */
+    if (n) {
+        char root[1100], tool[1200];
+        WIN32_FILE_ATTRIBUTE_DATA last, updated;
+        if (prep_tool(root, sizeof root) && GetFileAttributesExA(path, GetFileExInfoStandard, &last)) {
+            const char *files[] = {"build\\shaderaot.exe", "tools\\shader_aot.py"};
+            for (int i = 0; i < 2; i++) {
+                snprintf(tool, sizeof tool, "%s\\%s", root, files[i]);
+                if (GetFileAttributesExA(tool, GetFileExInfoStandard, &updated) &&
+                    CompareFileTime(&updated.ftLastWriteTime, &last.ftLastWriteTime) > 0) n = 0;
+            }
+        }
+    }
+#endif
     if (add > 0 && (f = fopen(path, "wb"))) { fprintf(f, "%s %d\n", want, n + add); fclose(f); }
     if (add < 0) remove(path);
     return n;
@@ -4581,13 +4613,13 @@ static void warm_crash_note(const char *module) {
 
 static VkFormat warm_z24 = VK_FORMAT_D24_UNORM_S8_UINT;   /* (Z24S8 on this card: set by warm_start before its threads) */
 /* One record made (or left out, and counted). */
-static void warm_one(u32 i) {
+static int warm_one(u32 i) {
     if (!warm_stopped && warm_budget && (i & 15) == 0 && private_bytes() > warm_bytes0 + warm_budget) InterlockedExchange(&warm_stopped, 1);
-    if (warm_stopped) { InterlockedIncrement(&warm_left); InterlockedIncrement(&warm_left_budget); return; }
+    if (warm_stopped) { InterlockedIncrement(&warm_left); InterlockedIncrement(&warm_left_budget); return 0; }
     const WarmRecord *r = &warm_records[i];
     WarmShader *vs = warm_ready(&r->vs), *ps = r->ps.stage != ~0u ? warm_ready(&r->ps) : NULL;
-    if (r->kind != 1) { if (!vs) InterlockedIncrement(&warm_left); return; }
-    if (!vs || (r->ps.stage != ~0u && !ps)) { InterlockedIncrement(&warm_left); return; }
+    if (r->kind != 1) { if (!vs) InterlockedIncrement(&warm_left); return vs != NULL; }
+    if (!vs || (r->ps.stage != ~0u && !ps)) { InterlockedIncrement(&warm_left); return 0; }
     PipeKey key;
     memcpy(&key, &r->key, sizeof key);
     /* (Z24S8 is drawn as D32S8 on a card without D24S8, AMD's: depth_format. The shipped list was made on NVIDIA,
@@ -4598,14 +4630,15 @@ static void warm_one(u32 i) {
     key.ps = ps ? ps->module : VK_NULL_HANDLE;
     u32 h = desc_hash(&key, sizeof key) & (PIPE_SLOTS - 1);
     Pipe *e = calloc(1, sizeof *e);   /* (made before the lock the draws take: this thread runs below them) */
-    if (!e) { InterlockedIncrement(&warm_left); return; }
+    if (!e) { InterlockedIncrement(&warm_left); return 0; }
     e->key = key;
     e->warm = 1;
     e->wvs = r->vs; e->wps = r->ps;   /* (its programs: pipe_sum, crash reports, SSBU_VK_SKIP_PIPE; listable stays 0) */
-    int found = 0, put = 0;
+    Pipe *found = NULL;
+    int put = 0;
     AcquireSRWLockExclusive(&pipes_lock);
     for (u32 n = 0; n < PIPE_SLOTS && pipes[h] && !found; n++, h = (h + 1) & (PIPE_SLOTS - 1))
-        found = !memcmp(&pipes[h]->key, &key, sizeof key);
+        if (!memcmp(&pipes[h]->key, &key, sizeof key)) found = pipes[h];
     if (!found && npipes < PIPE_SLOTS / 2) {   /* (room left for the game's own) */
         pipes[h] = e;
         npipes++;
@@ -4618,11 +4651,13 @@ static void warm_one(u32 i) {
             vkDestroyPipeline(device, e->pipe, NULL);
             e->pipe = VK_NULL_HANDLE;
         }
+        return e->state == 1;
     } else {
         free(e);
         if (found) InterlockedIncrement(&warm_found);   /* (the game drew with it first: made by a draw) */
         else { InterlockedIncrement(&warm_left); InterlockedIncrement(&warm_left_full); }
     }
+    return found && found->state == 1;
 }
 
 static LONG warm_take(WarmGroup *g) {
@@ -4635,10 +4670,22 @@ static LONG warm_take(WarmGroup *g) {
  * are left); -2: none left (a pair not played or picked is not left: it waits for its stage, vk_match_want, which starts
  * the threads again). (The maybe groups not during a fight either: a Captain Falcon - Mario match made Mario's 379 in its
  * first seconds, two frames of 27 and 37 ms.) */
+#define WARM_HINT 0x1000000   /* a stage choice outranks historical picks */
 static LONG warm_next(u32 *group) {
     LONG i;
     if ((i = warm_take(&warm_groups[WG_BOOT])) >= 0) { *group = WG_BOOT; return i; }
     int fight = !warm_urgent && game_fight_on();
+    /* Promote the stage preview ahead of old matches and speculative pairs while in the menus.
+     * Once a match is locked in its explicit wants take precedence again. */
+    if (!fight && !warm_urgent) {
+        u32 best = 0;
+        for (u32 g = 2; g < warm_ngroups; g++) {
+            WarmGroup *w = &warm_groups[g];
+            if (w->kind == WG_STAGE && w->likely >= WARM_HINT && w->next < (LONG)w->n &&
+                (!best || w->likely > warm_groups[best].likely)) best = g;
+        }
+        if (best && (i = warm_take(&warm_groups[best])) >= 0) { *group = best; return i; }
+    }
     for (int maybe = 0; maybe < 2 - fight; maybe++) {   /* (the groups a match wants, the newest first; its "maybe" ones after common) */
         if (maybe && (i = warm_take(&warm_groups[WG_COMMON])) >= 0) { *group = WG_COMMON; return i; }
         for (;;) {
@@ -4702,14 +4749,15 @@ again:
         LONG i = warm_next(&g);
         if (i == -2) break;
         if (i == -1) { Sleep(25); continue; }
-        /* (warm_taken: 0 free, 1 being made, 2 made. A record in another group too, taken there first, counts as done here
+        /* (warm_taken: 0 free, 1 being made, 2 ready, 3 unavailable. A record in another group too, taken there first, counts as done here
          * once it is made: a match does not stop waiting while its pipeline is still being compiled) */
         if (!InterlockedCompareExchange(&warm_taken[i], 1, 0)) {
-            warm_one((u32)i);
-            InterlockedExchange(&warm_taken[i], 2);
+            int ready = warm_one((u32)i);
+            InterlockedExchange(&warm_taken[i], ready ? 2 : 3);
             InterlockedIncrement(&warm_ndone);   /* (records, once each) */
         } else
             while (warm_taken[i] == 1) Sleep(1);
+        if (warm_taken[i] == 2) InterlockedIncrement(&warm_groups[g].ready);
         InterlockedIncrement(&warm_groups[g].done);
     }
     if (worker) { InterlockedDecrement(&warm_workers); worker = 0; }
@@ -4842,8 +4890,8 @@ static void vk_warm_gate(void) {
     display_loading_note(NULL);
     watchdog_pause(0);
     InterlockedExchange(&warm_urgent, 0);   /* (behind the menus from here: warm_threads_bg of the threads) */
-    fprintf(stderr, "[vulkan] shader loading: the first frame waited %.1f s for the warm start (%ld of the %u records first needed, "
-            "%lld pipelines made of %u listed so far; %u threads, %u of them behind the menus)\n", (GetTickCount64() - t0) / 1000.0, (long)b->done, b->n,
+    fprintf(stderr, "[vulkan] shader loading: the first frame waited %.1f s for the warm start (%ld ready, %ld processed of %u records first needed, "
+            "%lld pipelines made of %u listed so far; %u threads, %u of them behind the menus)\n", (GetTickCount64() - t0) / 1000.0, (long)b->ready, (long)b->done, b->n,
             (long long)vk_stat_warm_pipelines, warm_nrecords, warm_threads_all, warm_threads_bg);
 }
 
@@ -4855,7 +4903,6 @@ static void vk_warm_gate(void) {
  * (gfx_warm_hint: hle_fight_test.c reads it at each frame end) goes before them: a stage known some seconds before the match
  * is set up. */
 #define WARM_PICKS 64
-#define WARM_HINT 0x1000000   /* (a stage screen's choice: above any count of picks) */
 typedef struct WarmPick { u64 key; u32 count; } WarmPick;
 static WarmPick warm_picks[WARM_PICKS];
 static u32 warm_npicks;
@@ -4998,7 +5045,7 @@ void vk_warm_hint(u64 key, int pick) {
 }
 
 /* The frame end after the match was set up (the game's thread, before the match loads): the match's groups, the boot group
- * and common made first, every warm thread on them. SSBU_SHADER_MATCH_WAIT=<s>: at most that long (default 30; 0: no wait). The game's thread is held meanwhile, so
+ * and common made first, every warm thread on them. SSBU_SHADER_MATCH_WAIT=<s>: at most that long (default 2; 0: no wait). The game's thread is held meanwhile, so
  * the window shows no new frame: on a slow card the limit is what a player sees as a frozen game (#428). */
 void vk_match_wait(void) {
     AcquireSRWLockShared(&warm_list_lock);
@@ -5009,29 +5056,30 @@ void vk_match_wait(void) {
     if (!warm_ngroups) return;
     warm_picks_commit();
     warm_wake();
-    const char *set = getenv("SSBU_SHADER_MATCH_WAIT");
-    double limit_s = set && *set ? atof(set) : 30;
-    if (limit_s <= 0 || !warm_running) return;
+    double limit_s = gfx_match_wait_seconds();
     LONG mine = warm_match_seq;
     u64 t0 = GetTickCount64();
-    long before = 0;
+    long left, ready, total;
     int waited = 0;
     for (;;) {
-        long left = 0;
+        left = ready = total = 0;
         for (u32 g = 0; g < warm_ngroups; g++) {
             const WarmGroup *w = &warm_groups[g];
-            if (g == WG_BOOT || g == WG_COMMON || (mine && w->wanted >= mine && !warm_group_probable(w)))   /* (not those in no group: #428) */
-                left += (long)w->n - w->done;
+            if (g == WG_BOOT || g == WG_COMMON || (mine && w->wanted >= mine && !warm_group_probable(w))) {
+                long done = w->done;
+                left += (long)w->n - done;
+                total += w->n;
+                ready += w->ready < done ? w->ready : done;
+            }
         }
-        if (!waited) before = left;
         if (!left || !warm_running || (GetTickCount64() - t0) / 1000.0 >= limit_s) break;
         if (!waited++) { watchdog_pause(1); InterlockedIncrement(&warm_urgent); }
         { extern void (*gfx_wait_hook)(void); if (gfx_wait_hook) gfx_wait_hook(); }   /* (online: the other games hear this one is still loading) */
         Sleep(10);
     }
     if (waited) { InterlockedDecrement(&warm_urgent); watchdog_pause(0); }
-    fprintf(stderr, "[vulkan] match shaders: the match waited %.1f s for %ld of its pipelines (the menus', any fight's, its fighters' "
-            "and stage's); %ld of %u listed made so far\n", (GetTickCount64() - t0) / 1000.0, before, (long)warm_ndone, warm_nrecords);
+    fprintf(stderr, "[vulkan] match shaders: %.2f s, %ld ready, %ld pending, %ld unavailable in required groups\n",
+            (GetTickCount64() - t0) / 1000.0, ready, left, total - left - ready);
 }
 
 /* The start's last step (the makers run): the list opened, and the warm threads started on it. */

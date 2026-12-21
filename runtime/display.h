@@ -69,6 +69,8 @@ const char *display_gpu(void);          /* the graphics card to use: "auto", or 
 float display_render_scale(void);
 /* renderer: which back end draws (renderer.h: RENDERER_DEFAULT or RENDERER_VULKAN; SSBU_RENDERER). */
 int display_renderer(void);
+int display_shader_complete(void);
+void display_set_shader_complete(int complete);
 /* The renderer says whether the swap chain can tear (for VRR); the flags each Present gets. */
 void display_set_tearing(int supported);
 unsigned display_present_flags(void);

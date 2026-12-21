@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+import re
+import struct
 from pathlib import Path
 import re
 import shutil
@@ -37,8 +39,6 @@ REQUIRED = [
 ]
 ROOT_ALLOWED_FILES = {'LICENSE', 'NOTICE.md', 'requirements.txt'}
 VC_RUNTIME_DLLS = ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
-SHADERCACHE_STATIC_NAMES = {'complete.txt', 'complete.json', 'vulkan_ready.txt', 'drawn_keys.txt'}
-SHADERCACHE_STATIC_SUFFIXES = {'.spv', '.dxbc'}
 DEFAULT_ONLINE_SERVER_TXT = 'off\n'
 DEFAULT_BUILD_FOLDERS_TXT = (
     '# Portable OpenSmash package: original Switch source folders are not bundled.\n'
@@ -184,7 +184,7 @@ def is_mutable(name):
                              'build/cache/', 'build/rt/', 'build/nro/'))
             or (name.startswith('dump/modules/romfs') and name.endswith(('.cfg', '.layers')))
             or name in {
-                'portable/update.json', 'dump/files_check.tsv', 'build/python_path.txt', 'build/shaderaot.exe',
+                'portable/update.json', 'dump/files_check.tsv', 'build/python_path.txt',
                 'build/launch_mode.txt', 'build/online_files.txt',
                 'netplay_id.txt', 'online_name.txt', 'online_direct.txt',
                 'online_delay.txt', 'online_server.txt', 'online_protocol.txt', 'online_rollback.txt',
@@ -453,6 +453,51 @@ def rewrite_romfs(plan):
         _rewrite_romfs_cfg(plan, vanilla_cfg, 'dump/modules/romfs.cfg')
 
 
+def _shader_tool(plan):
+    # Private baseline only. The public updater installs neither this helper nor game-derived files.
+    import shader_aot
+    exe = plan.options.runtime / 'shaderaot.exe'
+    shader_aot.build_tool(str(exe), packaging=True)
+    shader_aot.check_portable_tool(str(exe), plan.options.source)
+    result = subprocess.run([exe, '--spirv-version'], capture_output=True, text=True, timeout=15,
+                            env=dict(os.environ, SSBU_EXACT_F16='0'))
+    tag = result.stdout.strip()
+    if result.returncode or not re.fullmatch(r'g\d+\.[0-9a-f]{8}', tag):
+        raise PackError('Packaged shaderaot cannot load the packaged glslang translator: ' + result.stderr)
+    add(plan, exe, 'build/shaderaot.exe', mutable=False)
+    return tag
+
+
+def _seed_shaders(plan, tag):
+    # Incremental preparation checks coverage and writes this installation's own completion markers.
+    import shader_aot
+    root = plan.options.source
+    folder = root / 'dump/shadercache'
+    if not folder.is_dir():
+        return
+    header = (root / 'runtime/gpu_shader_cache.h').read_text(encoding='utf-8')
+    base, library = tag.split('.')
+    exact = 'g' + str(int(base[1:]) + int(shader_aot.EXACT_F16.search(header).group(1))) + '.' + library
+    dxbc = 'v' + str(shader_aot.dxbc_version(root))
+    pattern = re.compile(r'(.+?)_(vs|ps)_[0-9a-f]{16}_[0-9a-f]{8}_0{16}\.(dxbc|spv)')
+    for file in folder.iterdir():
+        m = pattern.fullmatch(file.name)
+        if not m or file.is_symlink() or not file.is_file():
+            continue
+        prefix, _, ext = m.groups()
+        if prefix not in ((dxbc,) if ext == 'dxbc' else (tag, exact)):
+            continue
+        size = file.stat().st_size
+        with file.open('rb') as stream:
+            head = stream.read(32)
+        if ext == 'spv':
+            if size < 20 or size % 4 or head[:4] != b'\x03\x02\x23\x07':
+                continue
+        elif len(head) < 32 or head[:4] != b'DXBC' or struct.unpack_from('<I', head, 24)[0] != size:
+            continue
+        add(plan, file, 'dump/shadercache/' + file.name)
+
+
 def _add_clean_dump_and_mods(plan):
     source = plan.options.source
     records, bases, files = plugins.prepare(source)
@@ -507,16 +552,9 @@ def _add_clean_dump_and_mods(plan):
               'mods': {'TrainingModpack': {'enabled': True}}, 'code_patches': True}))
     if (source / 'dump/aot/programs.pack').is_file():
         add(plan, source / 'dump/aot/programs.pack', 'dump/aot/programs.pack')
+    tag = _shader_tool(plan)
     if plan.options.shader_cache:
-        cache_dir = source / 'dump/shadercache'
-        if cache_dir.is_dir():
-            for child in sorted(cache_dir.iterdir(), key=lambda p: p.name.casefold()):
-                if not child.is_file():
-                    continue
-                low = child.name.lower()
-                if low in SHADERCACHE_STATIC_NAMES or child.suffix.lower() in SHADERCACHE_STATIC_SUFFIXES or (
-                        low.startswith('translation') and child.suffix.lower() == '.bin'):
-                    add(plan, child, 'dump/shadercache/' + child.name)
+        _seed_shaders(plan, tag)
 
 
 def _generate_filecheck_metadata(plan):
