@@ -776,6 +776,7 @@ static int connect_answer(NexServer *s, NexConn *c, const uint8_t *payload, size
     if (!ok) { nex_log(s, 1, "secure CONNECT: request does not decrypt"); return 0; }
     if (req_pid != pid) { nex_log(s, 1, "secure CONNECT: ticket for %llu, request from %llu", (unsigned long long)pid, (unsigned long long)req_pid); return 0; }
     NexConn *old = nex_by_pid(s, pid);
+    if (s->native_arena && old && old->ip != c->ip) return 0;
     if (old && old != c) conn_close(s, old, "logged in again");
     memcpy(c->session_key, key, 32);
     c->pid = pid;
@@ -801,6 +802,37 @@ static int is_lower_hex16(const char *t, size_t n) {
     if (n != 16) return 0;
     for (size_t i = 0; i < n; i++) if (!((t[i] >= '0' && t[i] <= '9') || (t[i] >= 'a' && t[i] <= 'f'))) return 0;
     return 1;
+}
+
+/* A copied Eden profile sends the same NSA token from distinct room IPs.
+ * Keep the normal PID for the first login and reuse the same assignment on
+ * reconnect. Reserve it across the gap between Auth close and Secure open. */
+static uint64_t room_pid(NexServer *s, uint32_t ip, uint64_t base) {
+    const size_t count = sizeof s->logins / sizeof s->logins[0];
+    NexLogin *slot = NULL;
+    for (size_t i = 0; i < count; ++i) {
+        NexLogin *entry = &s->logins[i];
+        if (entry->base == base && entry->ip == ip) {
+            entry->issued = s->now;
+            return entry->pid;
+        }
+        if (!entry->pid || (s->now - entry->issued > 60 && !nex_by_pid(s, entry->pid))) {
+            if (!slot || !entry->pid || entry->issued < slot->issued) slot = entry;
+        }
+    }
+    if (!slot) return 0;
+    uint64_t pid = base;
+    for (size_t attempt = 0; attempt <= count; ++attempt) {
+        size_t i = 0;
+        while (i < count && s->logins[i].pid != pid) ++i;
+        if (i == count && !nex_by_pid(s, pid)) {
+            *slot = (NexLogin){base, pid, ip, s->now};
+            if (pid != base) nex_log(s, 1, "room PID collision: assigned pid %llu", (unsigned long long)pid);
+            return pid;
+        }
+        if (++pid == 0x7fffffff) pid = 1000000;
+    }
+    return 0;
 }
 
 /* 10/6 ValidateAndRequestTicketWithParam */
@@ -839,6 +871,7 @@ static uint32_t tg_validate_with_param(NexServer *s, NexConn *c, NexIn *in, NexO
     memcpy(nsa, f[2], 16);
     nsa[16] = 0;
     uint64_t pid = nex_pid_of(s->identity ? s->identity : nsa);
+    if (s->native_arena && !(pid = room_pid(s, c->ip, pid))) return NEX_RV_SESSION_FULL;
     c->pid = pid;
     NexOut ticket = {0};
     char hex[33];

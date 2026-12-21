@@ -110,6 +110,12 @@ typedef struct NexRound {
 
 typedef struct NexArena { void **p; size_t n, cap; } NexArenaImpl;
 
+typedef struct NexLogin {
+    uint64_t base, pid;
+    uint32_t ip;
+    double issued;
+} NexLogin;
+
 struct NexServer {
     NexIo io;
     NexStore store;
@@ -124,6 +130,9 @@ struct NexServer {
     uint32_t call_id;
     struct { uint32_t ip; uint16_t port; } *pia; int npia, cappia;
     char *identity;
+    int native_arena;   /* only the Yuzu room matcher reserves PIDs per virtual IP */
+    NexLogin logins[64];
+    unsigned browse_logs, lookup_logs, detail_logs;
     NexArena arena;
     /* ranked */
     NexStats **stats; int nstats, capstats;    /* in the order made */

@@ -54,6 +54,13 @@ static char build_text[41];
 const char *rt_data_dir = ".";
 const RtModule rt_module_main = {.build_id = build_text};
 #include "../../runtime/net_backend.h"
+#include "../../runtime/online.h"
+/* No game sockets in this menu-only driver. */
+int online_room_start(u32 ip) { (void)ip; return 0; }
+void online_room_stop(void) {}
+void online_room_tick(void) {}
+void online_room_receive(u32 ip, const u8 *wire, size_t n) { (void)ip; (void)wire; (void)n; }
+void backend_socket_reset(void) {}
 static const char *const FILES[CONFIG_FILES] = {"display.ini", "controllers.ini", "launcher.ini", "online_server.txt",
                                                 "online_name.txt", "online_direct.txt", "online_protocol.txt",
                                                 "online_rollback.txt", "online_delay.txt"};

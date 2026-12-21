@@ -335,7 +335,6 @@ static void ldn_receive(u32 from, const u8 *p, u32 n) {
     ReleaseSRWLockExclusive(&L.lock);
 }
 
-static void backend_socket_reset(void);
 
 /* Client backend's typed LDN events. NetworkInfo uses the guest's little-endian layout. */
 static int yuzu_network_valid(u32 from,const u8 *n,u32 len) {
@@ -407,7 +406,6 @@ static void ldn_backend_receive(u32 from,unsigned type,const void *data,u32 len)
         break;
     }
     ReleaseSRWLockExclusive(&L.lock);
-    if(type==YLDN_RESET) backend_socket_reset();
 }
 
 /* (net_relay.c) A room in the online lobby's list asked for as seq: the list replaces the
@@ -970,7 +968,7 @@ static void drop_queue(VSock *s) {
 }
 
 /* Never carry guest datagrams from a former room connection into a new one. */
-static void backend_socket_reset(void) {
+void backend_socket_reset(void) {
     AcquireSRWLockExclusive(&lock);
     for (int i=0;i<VSOCKS;i++) drop_queue(&socks[i]);
     ReleaseSRWLockExclusive(&lock);
@@ -1122,6 +1120,13 @@ static void do_sendto(Cpu *c, i32 fd, u64 buf, u64 len, i32 flags, u64 addr, u32
     ReleaseSRWLockExclusive(&lock);
     u32 me = net_local_ip();
     int broadcast = dst == ANY_BROADCAST || dst == net_broadcast_ip();
+    if (!err && net_backend && me && !broadcast) {
+        int probe = online_room_probe(me, sport, dst, dport, P(void, buf), (u32)len);
+        if (probe) {
+            if (probe < 0) fail(c, -probe); else c->x[0] = len;
+            return;
+        }
+    }
     if (!err && !broadcast && dst != LOOPBACK && dst != me && (!net_address_allowed(dst) || !me)) err = E_NETUNREACH;
     if (net_log() > 1 || (net_log() && err))
         fprintf(stderr, "[net] sendto(%d, %llu bytes, %s:%u) from port %u%s%d\n", fd, len, ip_text(dst, t), dport, sport, err ? ": error " : " ", err);

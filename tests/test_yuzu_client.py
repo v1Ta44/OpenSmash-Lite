@@ -171,6 +171,8 @@ class RoomFixture:
                         finally:self.enet.enet_packet_destroy(event.packet)
                 self.enet.enet_host_flush(self.host)
         except BaseException as error:self.errors.append(error)
+    def udp(self,port):
+        return [p for p in self.packets(5) if int.from_bytes(p[13:15],'big')==port]
     def packets(self,kind=None,subtype=None):
         with self.lock:
             return [p for p in self.received if (kind is None or p[0]==kind) and (subtype is None or len(p)>1 and p[1]==subtype)]
@@ -227,6 +229,8 @@ class YuzuClientTests(unittest.TestCase):
         if not Path(clang).is_file():raise unittest.SkipTest('clang-cl required')
         cls.temp=tempfile.TemporaryDirectory(prefix='yuzu-client-test-');cls.exe=Path(cls.temp.name)/'client.exe'
         sources=['tools/dev/yuzuclienttest.c','runtime/net_relay.c','runtime/net_region.c','runtime/hle_net.c','runtime/net_yuzu.c','runtime/net_yuzu_wire.c']
+        sources+=['runtime/hle_online.c','runtime/net_native_arena.c','runtime/net_nex_core.c',
+                  'runtime/net_nex_match.c','runtime/net_nex_ranked.c']
         command=[clang,'/nologo','/O1','/Gy',*cc.CFLAGS,*[str(ROOT/p) for p in sources],'/Fe'+str(cls.exe),'/Fo'+cls.temp.name+os.sep,
                  '/link',*cc.LINK_OPTIONS,'/OPT:REF','ws2_32.lib','iphlpapi.lib','advapi32.lib','user32.lib','ole32.lib','oleaut32.lib']
         result=subprocess.run(command,capture_output=True,text=True,timeout=120)
@@ -252,6 +256,36 @@ class YuzuClientTests(unittest.TestCase):
         until(lambda:self.room.packets(4))
         expected=b'\x04'+text('Super Smash Bros. Ultimate')+struct.pack('>Q',0x01006A800016E000)+text('13.0.5')
         self.assertEqual(self.room.packets(4)[0],expected)
+    def test_arena_alongside_local_wireless(self):
+        c=self.client
+        self.assertEqual(c.command('resolve NnCs2.SRV.NINTENDO.NET.'),'nex 1 168689662 pia 1 168689662')
+        self.assertEqual(c.command('resolve notnintendo.net'),'nex 99 0 pia 99 0')
+        self.assertEqual(c.command('udpbind 12345'),'result 0')
+        self.assertEqual(c.command('probe 0'),'result 16')
+        self.assertEqual(c.command('nex'),'open 0')  # queued through initial election
+        beacons=[self.room.decompress(p[21:]) for p in self.room.udp(39733)]
+        self.assertTrue(any(p.startswith(b'NARENA01\x02\0\x01') for p in beacons))
+        self.assertEqual(c.command('probe 101'),'result 16')
+        reply=struct.pack('>IHHII',101,0,12345,CLIENT_IP,0)
+        until(lambda:c.command('udprecv')=='recv 16 '+reply.hex())
+        self.assertFalse(self.room.udp(10025) or self.room.udp(33334))
+        self.assertTrue(c.command('scan').startswith('scan 1 '))
+        self.assertEqual(c.command('join'),'result 0')
+        self.assertEqual(c.command('state'),'state 5')
+        self.room.commands.put(('disconnect',None))
+        until(lambda:c.command('nex-error')=='error 104')
+    def test_arena_off_keeps_ldn_and_blocks_dns(self):
+        room=RoomFixture();self.addCleanup(room.close)
+        c=Client(self.exe,room,SSBU_NATIVE_ARENA='0');self.addCleanup(c.close)
+        c.wait_ip()
+        self.assertEqual(c.command('init'),'result 0')
+        self.assertEqual(c.command('resolve api.NINTENDO.net.'),'nex 0 0 pia 0 0')
+        self.assertEqual(c.command('nex'),'open 111')
+        self.assertTrue(c.command('scan').startswith('scan 1 '))
+        self.assertEqual(c.command('join'),'result 0')
+        time.sleep(.6)
+        self.assertFalse(room.udp(39733))
+        self.assertIn('Nintendo domains',c.command('yuzu-connect srv.Nintendo.NET.:24872 GuestOne - eden'))
     def test_scan_join_and_no_native_heartbeat_timeout(self):
         scan=self.client.command('scan');self.assertTrue(scan.startswith('scan 1 '),scan)
         self.assertEqual(bytes.fromhex(scan.split()[2]),network())
@@ -294,8 +328,8 @@ class YuzuClientTests(unittest.TestCase):
     def test_virtual_udp_zstd_and_address_routing(self):
         self.assertEqual(self.client.command('udpbind 5000'),'result 0')
         self.assertEqual(self.client.command(f'udpsend {REFERENCE_IP} 6000 hello-yuzu'),'result 10')
-        until(lambda:self.room.packets(5))
-        packet=self.room.packets(5)[0]
+        until(lambda:self.room.udp(6000))
+        packet=self.room.udp(6000)[0]
         self.assertEqual(packet[:21],struct.pack('>BBIHB I HBBI'.replace(' ',''),5,1,CLIENT_IP,5000,1,REFERENCE_IP,6000,3,0,len(packet)-21))
         self.assertEqual(self.room.decompress(packet[21:]),b'hello-yuzu')
         self.room.send(proxy(REFERENCE_IP,6000,CLIENT_IP,5000,self.room.compress(b'hello-opensmash')))
@@ -309,7 +343,7 @@ class YuzuClientTests(unittest.TestCase):
         self.assertEqual(self.client.command('udpsend 3232301055 12345 join-game'),'result 9')
         t=b'accepted:join-game'
         until(lambda:self.client.command('udprecv')==f'recv {len(t)} '+t.hex())
-        frame=self.room.packets(5)[0]
+        frame=self.room.udp(12345)[0]
         self.assertEqual((frame[1],frame[8],frame[15],frame[16]),(1,1,3,1))
 
     def test_legacy_yuzu_proxy_profile_can_be_selected(self):
@@ -321,7 +355,7 @@ class YuzuClientTests(unittest.TestCase):
         self.assertEqual(client.command('udpbind 12345'),'result 0')
         self.assertEqual(client.command(f'udpsend {REFERENCE_IP} 12345 legacy'),'result 6')
         until(lambda:client.command('udprecv')=='recv 15 '+b'accepted:legacy'.hex())
-        frame=room.packets(5)[0]
+        frame=room.udp(12345)[0]
         self.assertEqual((frame[1],frame[8],frame[15]),(0,0,2))
         # Receiving either supported tuple is safe; each packet has one UDP payload.
         room.send(proxy(REFERENCE_IP,12345,CLIENT_IP,12345,room.compress(b'eden-reply')))

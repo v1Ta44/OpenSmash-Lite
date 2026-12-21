@@ -2,6 +2,8 @@
  * Dependencies are loaded from build/yuzu beside ssbu.exe, never from DLL search PATH.
  * Build them using python tools/yuzu_client_deps.py. See docs/YUZU_CLIENT.md. */
 #include "net.h"
+#include "online.h"
+#include "net_native_arena.h"
 #include "yuzu_wire.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +19,7 @@ static struct {
     HANDLE thread, wake;
     unsigned nmember;
     uint32_t members[YW_MAX_MEMBERS];
-    int desired;
+    int desired, arena;
     uint32_t target_seq;
     Outgoing *head,*tail; size_t queued;
     char address[256], server_raw[256], name[33], password[129], token[4097], detail[256]; uint16_t port;
@@ -101,6 +103,7 @@ static const char *validate_server(const char *server,char host[256],uint16_t *p
     }
     if(!host[0] || strspn(host,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")!=strlen(host))
         return "expected IPv4 address or hostname, with optional :port";
+    if(nintendo_name(host)) return "Nintendo domains are not room servers";
     snprintf(raw,256,"%s",trimmed);
     return NULL;
 }
@@ -159,8 +162,12 @@ static void discard_queue(void) { /* lock held */
 static void session_reset(void) {
     InterlockedExchange(&Y.ip,0); InterlockedIncrement(&Y.generation);
     AcquireSRWLockExclusive(&Y.lock); Y.nmember=0; discard_queue(); ReleaseSRWLockExclusive(&Y.lock);
+    if (Y.arena) { online_room_stop(); Y.arena=0; }
     /* The game may exit while holding its own LDN lock. No guest callbacks at shutdown. */
-    if(!Y.stop && net_backend_ldn_sink) net_backend_ldn_sink(0,YLDN_RESET,NULL,0);
+    if(!Y.stop) {
+        if(net_backend_ldn_sink) net_backend_ldn_sink(0,YLDN_RESET,NULL,0);
+        backend_socket_reset(); /* Online can be used without initializing LDN. */
+    }
 }
 static void enqueue(const void *data,size_t len,unsigned generation) {
     if(!len || len>YW_MAX_PACKET || !local_ip()) return;
@@ -240,6 +247,8 @@ static int receive(const ENetPacket *packet,int *welcomed,const char *addr,uint1
         YWire w=yw_buffer((void *)(b+1),4); uint32_t ip=(uint32_t)yw_get(&w,4);
         if(!ip || ip==0xffffffffu || (ip>>24)>=224 || ip>>24==127) return 0;
         LONG prof=InterlockedCompareExchange(&Y.proxy_profile,0,0);
+        const char *opt=getenv("SSBU_NATIVE_ARENA");
+        Y.arena=(!opt || strcmp(opt,"0")!=0) && online_room_start(ip);
         InterlockedExchange(&Y.ip,(LONG)ip); *welcomed=1; detail("connected");
         fprintf(stderr,"[yuzu] joined %s:%u as %s, virtual IP %u.%u.%u.%u (room protocol 1)\n",addr,port,name,ip>>24,ip>>16&255,ip>>8&255,ip&255);
         fprintf(stderr,"[yuzu] game UDP wire profile=%s (IPv4=%u UDP=%u)\n",
@@ -260,6 +269,10 @@ static int receive(const ENetPacket *packet,int *welcomed,const char *addr,uint1
         uint8_t data[YW_MAX_UDP];
         size_t n=Y.decompress(data,sizeof data,p.data,p.size);
         if(!Y.is_error(n) && n<=sizeof data) {
+            if(Y.arena && p.dport==NA_PORT && p.sport==NA_PORT && n>=8 && !memcmp(data,"NARENA01",8)) {
+                online_room_receive(p.src,data,n);
+                return 1;
+            }
             trace_packet(0,"decompressed-to-sockets",b,len);
             vsock_deliver(p.src,p.sport,p.broadcast?net_broadcast_ip():p.dst,p.dport,data,(uint32_t)n);
         } else trace_packet(0,"invalid-zstd-or-oversize",b,len);
@@ -293,7 +306,7 @@ static DWORD WINAPI worker(LPVOID unused) {
         if(!peer) { detail("could not start room connection"); goto retry; }
         uint64_t deadline=GetTickCount64()+8000; int welcomed=0,alive=1;
         while(!Y.stop && alive && !target_changed(seq)) {
-            ENetEvent event; int result=Y.service(host,&event,10);
+            ENetEvent event; int result=Y.service(host,&event,Y.arena?5:10);
             if(result<0) { detail("network service failed"); break; }
             if(result>0) switch(event.type) {
             case ENET_EVENT_TYPE_CONNECT:
@@ -305,7 +318,10 @@ static DWORD WINAPI worker(LPVOID unused) {
                 alive=0; break;
             default: break;
             }
-            if(welcomed && !target_changed(seq)) drain(peer);
+            if(alive && welcomed && !target_changed(seq)) {
+                if(Y.arena) online_room_tick();
+                drain(peer);
+            }
             else if(!welcomed && GetTickCount64()>deadline) { detail("room handshake timed out; retrying"); break; }
             Y.flush(host);
         }

@@ -663,9 +663,37 @@ static uint32_t ar_56(NexServer *s, NexConn *c, NexIn *in, NexOut *out) {
         if (s->store.refresh) s->store.refresh(s->store.ctx, c->has_part ? c->part : NULL, nex_rating_of(s, c->pid), code);
         NexSession *ms = arena_named(s, code);
         if (ms && same_part(ms->part, c->has_part ? c->part : NULL)) gid = ms->gid;
+        if (s->native_arena && s->lookup_logs < 8) {
+            ++s->lookup_logs;
+            nex_log(s, 1, "Matchmake 109/56 pid %llu gid=%u", (unsigned long long)c->pid, gid);
+        }
         if (!gid) return NEX_NO_GATHERING;
     }
     no_u32(out, gid);
+    return 0;
+}
+/* 48 FindMatchmakeSessionByGatheringId: after 56 the game sends List<u32>.
+ * The reply uses the same public session list as 52, without browse criteria. */
+static uint32_t ar_find_by_gids(NexServer *s, NexConn *c, NexIn *in, NexOut *out) {
+    if (!s->native_arena) return NEX_CORE_NOT_IMPLEMENTED;
+    uint32_t n = ni_list(in);
+    if (in->err || n > MAX_FOUND || in->end - in->p != n * sizeof(uint32_t)) return NEX_EINVAL;
+    NexSession *found[MAX_FOUND];
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        NexSession *ms = get(s, ni_u32(in));
+        if (!ms || !same_part(ms->part, c->has_part ? c->part : NULL)) continue;
+        uint32_t j = 0;
+        while (j < k && found[j] != ms) j++;
+        if (j == k) found[k++] = ms;
+    }
+    if (s->detail_logs < 8) {
+        ++s->detail_logs;
+        nex_log(s, 1, "Matchmake 109/48 pid %llu requested=%u found=%u gid=%u",
+                (unsigned long long)c->pid, n, k, k ? found[0]->gid : 0);
+    }
+    no_u32(out, k);
+    for (uint32_t i = 0; i < k; i++) encode_session(s, out, found[i], 0);
     return 0;
 }
 static int browse_order(const void *a, const void *b) {
@@ -687,6 +715,10 @@ static uint32_t ar_browse(NexServer *s, NexConn *c, NexIn *in, NexOut *out) {
     }
     qsort(found, (size_t)k, sizeof *found, browse_order);
     if (k > MAX_FOUND) k = MAX_FOUND;
+    if (s->native_arena && s->browse_logs < 8) {
+        ++s->browse_logs;
+        nex_log(s, 1, "Matchmake 109/52 pid %llu found=%d total=%d", (unsigned long long)c->pid, k, n);
+    }
     no_u32(out, (uint32_t)k);
     for (int i = 0; i < k; i++) encode_session(s, out, found[i], 0);
     return 0;
@@ -908,6 +940,7 @@ NexHandler nex_match_handler(uint32_t protocol, uint32_t method) {
         case 58: return mm_58;
         case 55: return ar_arena_id;
         case 56: return ar_56;
+        case 48: return ar_find_by_gids;
         case 52: return ar_browse;
         case 51: return ar_friends;
         }

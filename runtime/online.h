@@ -6,6 +6,21 @@
  * guest's errno values: 0 or a positive E...). */
 #pragma once
 #include "recomp.h"
+#include <string.h>
+
+/* Both game resolvers and the room host parser must stop these before DNS. */
+static inline int nintendo_name(const char *name) {
+    static const char suffix[] = "nintendo.net";
+    size_t n = name ? strlen(name) : 0, len = sizeof suffix - 1;
+    while (n && name[n-1] == '.') n--;
+    if (n < len || (n > len && name[n-len-1] != '.')) return 0;
+    for (size_t i = 0; i < len; ++i) {
+        char c = name[n-len+i];
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (c != suffix[i]) return 0;
+    }
+    return 1;
+}
 
 int online_stream_connect(i32 fd, u32 ip, u16 port, u32 my_ip, u16 my_port, int nonblock);   /* 0, or an errno */
 i64 online_stream_send(i32 fd, const void *data, u64 len, int nonblock);   /* bytes, or -errno */
@@ -28,3 +43,11 @@ int online_nex_datagram(u32 src_ip, u16 sport, u32 dst, u16 dport, const void *d
 
 /* (hle_net.c) Wake poll() and blocking calls: something changed on a stream. */
 void net_wake(void);
+
+/* Yuzu room worker lifecycle, in order on the same thread. */
+int online_room_start(u32 ip);
+void online_room_stop(void);
+void backend_socket_reset(void);
+void online_room_tick(void);
+void online_room_receive(u32 ip, const u8 *wire, size_t n);
+int online_room_probe(u32 ip, u16 port, u32 dst, u16 dport, const void *data, u32 len);

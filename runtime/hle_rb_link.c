@@ -29,6 +29,7 @@ void rbl_upnp_close(void) {}   /* (gpu_d3d11.c on Linux: rollback netplay is wri
 #include <stdlib.h>
 #include <string.h>
 #include "hle_rb_link.h"
+#include "online.h"
 
 static SOCKET sock = INVALID_SOCKET;
 const RblOps *rbl_relay;   /* (R7) the link through the netplay relay while it is the open one (hle_rb_link.h) */
@@ -246,7 +247,7 @@ int rbl_open(int local, int my_port, const char *host, int peer_port) {
     if (colon) { *colon = 0; if (atoi(colon + 1) > 0) peer_port = atoi(colon + 1); }
     struct addrinfo hints = {0}, *res = NULL;
     hints.ai_family = AF_INET; hints.ai_socktype = SOCK_DGRAM;
-    if (getaddrinfo(name, NULL, &hints, &res) || !res) {
+    if (nintendo_name(name) || getaddrinfo(name, NULL, &hints, &res) || !res) {
         fprintf(stderr, "[rb] link: the other game's address \"%s\" is not one (error %d)\n", name, WSAGetLastError());
         rbl_close();
         return 0;

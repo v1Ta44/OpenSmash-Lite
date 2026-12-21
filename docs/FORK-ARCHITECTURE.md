@@ -1,5 +1,23 @@
 # OpenSmash-Lite 架构说明
 
+## 2026-12-21 Native Arena 原生集成
+
+Yuzu 房间后端现在默认启动 `ssbu-native-arena v0.1.0` 协议桥接，不需要增加 UI 开关。可用 `SSBU_NATIVE_ARENA=0` 临时关闭。原有 `YW_LDN` 收发路径继续保留，普通 Local Wireless 可与未安装插件的 Yuzu/Eden 玩家互通。此类玩家参与 Online → Battle Arena 时仍需安装 Native Arena 插件。启动器继续使用 `SSBU_RB=0` 模拟器兼容模式。
+
+`runtime/net_native_arena.c/.h` 实现无系统套接字依赖的 C11 桥接器，由 `net_yuzu.c` 的 ENet 房间线程独占。`hle_online.c` 的游戏线程通过有界命令队列提交 NEX 流和 PIA 探测，回包唤醒虚拟套接字。房间断开、IP 重新分配和房主 Epoch 改变时清理连接、缓存和探测记录。
+
+协议使用 `NARENA01` magic、小端 wire version 2、UDP 39733 和 IEEE CRC32。包头为 56 字节，含 CRC 的总长最多 1200 字节。500 ms Beacon、2500 ms 初次选举、6/10 秒超时和较小 node ID 的竞争房主收敛规则对齐参考实现。已有房主保持服务，后加入的低 ID 玩家等待原房主离线后再参选。游戏 build ID 不同只记录一次提示，匹配分区固定为 `eden020-ssbu1305-native-arena-1`。这保证协议层允许跨 build 连接，游戏版本和 Mod 的实战兼容性仍需双方确认。
+
+当选节点运行嵌入式 `net_nex_*` 匹配器。可靠隧道使用 32 包窗口、累计 ACK、150 ms 重传、每轮 8 包预算、256 KiB 数据上限和 1024 条待发送上限，接收端只接受当前序号之后 31 个窗口位置内的帧，与 Rust 传输层一致。客户端通过隧道访问虚拟匹配器地址 `10.13.0.1` 的 60000/60001 端口。公房列表走 `109/52`，房间码按 `109/56 → 109/48` 查询后使用 `109/39` 加入。仅房间匹配器按虚拟 IP 区分复制存档产生的重复账号 PID，普通本地 NEX 行为保持原有约定。
+
+PIA 的 `10.13.0.1` 和 `10.13.255.254`、10025/10125 探测、102 类型换源端口、33335 keepalive 和 33334 零字节预热在本地桥接。真实对局和观战数据继续走房间的原生虚拟 P2P UDP 路径。观战位置由游戏维护在 session app_buffer 中，赛后进度和房主轮换使用现有 NEX 方法。两个游戏解析器对 `*.nintendo.net` 及根域名进行大小写无关、带域名边界的重定向或失败处理，尾点形式也不会回退到外部 DNS。房间服务器配置和在线中继的系统 DNS 入口也拒绝该域名。
+
+Windows `tools/recomp.py`、Linux 和 macOS 构建器已有的 `net*.c` 源文件枚举会自动包含新桥接器。Yuzu 后端保留非 Windows 平台的既有不可用 stub。Windows 普通模式与 `--game-dll` 模式均已编译验证，Linux/macOS 本轮完成源清单审阅，未在对应系统运行构建。
+
+`tools/dev/nativearenatest.c` 与 `tests/test_native_arena.py` 提供离线兼容性验证。固定 Rust 黄金向量、CRC、异常包、重选、Epoch、有序重组、丢包、重复、ACK、重传、队列上限和断线清理均有覆盖。配置只读参考源码且可使用 Rust 编译器时，测试把参考传输源码和 C 匹配器复制到临时目录编译，验证独立对端轮流当房主以及两人/三人信令流程。缺少参考依赖时仅这些参考对端用例跳过，其余自包含用例继续运行。ENet 与普通 `YW_LDN` 共存由 `test_yuzu_client` 使用真实运行时链路回归验证。
+
+本轮最终重链编译 8 个受影响的运行时文件并复用现有 1712 个对象。没有调用 main C 生成器，`build/main` 的 793 个文件与前置快照一致，八个插件 DLL 的 SHA-256 和修改时间均一致。具体验证结果见 `FORK-STATUS.md`。
+
 ## M2-A 已落地
 
 M2-A 将 Mod 工作流分成三条路径。

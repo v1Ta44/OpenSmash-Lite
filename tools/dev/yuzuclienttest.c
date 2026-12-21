@@ -18,7 +18,6 @@ const char *config_path(enum ConfigFile f){(void)f;return "none.txt";}
 u64 rt_now_ns(void){return GetTickCount64()*1000000ull;}
 void kernel_signal_event(u32 h){(void)h;}
 void rt_backtrace(void){}
-int online_nex_datagram(u32 s, u16 sp, u32 d, u16 dp, const void *p, u32 n) { (void)s; (void)sp; (void)d; (void)dp; (void)p; (void)n; return 0; }
 u32 rt_attach_system_event(Cpu *c,u64 e,int a){(void)c;(void)e;(void)a;return 0;}
 u64 rt_guest_copy(const void *p,size_t n){(void)n;return (u64)p;}
 void f_7109199790_orig(Cpu *c){(void)c;}
@@ -32,15 +31,11 @@ void input_seq_mark(const char *s){(void)s;}
 void rb_guest_writing(void *p,u64 n){(void)p;(void)n;}
 int kernel_rb_park_guest(void *p){(void)p;return 0;}
 void (*kernel_rb_wake_hook)(void);
-void online_rb_save(OnlineRb *o){memset(o,0,sizeof *o);}
-void online_rb_load(const OnlineRb *o){(void)o;}
-void online_rb_counts(long long *a,long long *b,long long *c){*a=*b=*c=0;}
-int online_stream_connect(i32 f,u32 i,u16 p,u32 a,u16 b,int n){(void)f;(void)i;(void)p;(void)a;(void)b;(void)n;return 95;}
-i64 online_stream_send(i32 f,const void *p,u64 n,int b){(void)f;(void)p;(void)n;(void)b;return -95;}
-i64 online_stream_recv(i32 f,void *p,u64 n,int k,int b){(void)f;(void)p;(void)n;(void)k;(void)b;return -95;}
-u16 online_stream_revents(i32 f,u16 e){(void)f;(void)e;return 0;}
-int online_stream_error(i32 f){(void)f;return 95;}
-void online_stream_close(i32 f){(void)f;}
+void f_7100249190_orig(Cpu *c){(void)c;}
+void f_71001becd0_orig(Cpu *c){c->x[0]=99;}
+void f_71000ba850_orig(Cpu *c){c->x[0]=99;}
+void hle_wrap_71001becd0(Cpu *c);
+void hle_wrap_71000ba850(Cpu *c);
 #define DECL(n) void hle_##n(Cpu *);
 DECL(_ZN2nn3ldn10InitializeEv)
 DECL(_ZN2nn3ldn15OpenAccessPointEv)
@@ -90,6 +85,23 @@ int main(void){
   else if(!strcmp(cmd,"udpbind")){
    unsigned port=0;sscanf(line,"%*s %u",&port);c.x[0]=2;c.x[1]=2;CALL(nnsocketSocket);fd=(int)c.x[0];
    u8 addr[16]={16,2,(u8)(port>>8),(u8)port};c.x[0]=fd;c.x[1]=(u64)addr;c.x[2]=16;CALL(nnsocketBind);printf("result %lld\n",(i64)c.x[0]);
+  } else if(!strcmp(cmd,"resolve")){
+   char name[256]={0};u32 addr[6]={0};sscanf(line,"%*s %255s",name);
+   c.x[0]=(u64)addr;c.x[1]=(u64)name;hle_wrap_71001becd0(&c);
+   printf("nex %llu %u ",c.x[0],_byteswap_ulong(addr[3]));
+   c.x[0]=(u64)name;c.x[4]=(u64)addr;hle_wrap_71000ba850(&c);
+   printf("pia %llu %u\n",c.x[0],addr[2]);
+  } else if(!strcmp(cmd,"nex")){
+   int err=online_stream_connect(90,0x0a0d0001,60000,net_local_ip(),44444,0);
+   printf("open %d\n",err);
+  } else if(!strcmp(cmd,"nex-error")){
+   printf("error %d\n",online_stream_error(90));
+  } else if(!strcmp(cmd,"probe")){
+   unsigned kind=0;sscanf(line,"%*s %u",&kind);
+   u8 addr[16]={16,2,0x27,0x29,10,13,0,1},data[16]={0};data[3]=(u8)kind;
+   if(!kind){addr[2]=0x82;addr[3]=0x36;}
+   c.x[0]=fd;c.x[1]=(u64)data;c.x[2]=16;c.x[4]=(u64)addr;c.x[5]=16;
+   CALL(_ZN2nn6socket6SendToEiPKvmiPK8sockaddrj);printf("result %lld\n",(i64)c.x[0]);
   } else if(!strcmp(cmd,"udpsend")){
    unsigned ip=0,port=0;char data[1024]={0};sscanf(line,"%*s %u %u %1023s",&ip,&port,data);
    u8 addr[16]={16,2,(u8)(port>>8),(u8)port,(u8)(ip>>24),(u8)(ip>>16),(u8)(ip>>8),(u8)ip};

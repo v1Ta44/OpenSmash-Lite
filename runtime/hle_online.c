@@ -16,6 +16,7 @@
  * SSBU_NEX_LOCAL=1 (tests) puts the game server in the game (net_nex*.c, tools/nex in C), over any network: its
  * streams to 10.13.0.1 go to that server instead of a TCP connection, and the datagrams of Pia's NAT check to
  * 10.13.0.1 / 10.13.255.254 are answered here (every player "open", with its own virtual address and port). */
+#define _CRT_RAND_S
 #define _CRT_SECURE_NO_WARNINGS
 #ifdef _WIN32
 #include <winsock2.h>
@@ -43,6 +44,7 @@ typedef int SOCKET;
 #include "net.h"
 #include "net_backend.h"
 #include "net_nex.h"
+#include "net_native_arena.h"
 #include "online.h"
 #include "room_code.h"
 
@@ -60,6 +62,14 @@ static int nex_local(void) {
 /* The server to log in to: 0 when online play is off (it needs the online lobby: a private
  * room's relay in the host's game has no game server - or the one in the game, SSBU_NEX_LOCAL). */
 static int online_server(char *host, size_t n, u16 *port) {
+    (void)net_configured();
+    if (net_backend) {
+        const char *opt = getenv("SSBU_NATIVE_ARENA");
+        if ((opt && !strcmp(opt, "0")) || !net_local_ip()) return 0;
+        snprintf(host, n, "%s", DEFAULT_HOST);
+        *port = DEFAULT_PORT;
+        return 1;
+    }
     const char *v = getenv("SSBU_ONLINE_SERVER");
     if (v && !strcmp(v, "off")) return 0;
     if (nex_local()) {   /* (the server in the game answers as 10.13.0.1 and nncs2 as 10.13.255.254, whatever was asked) */
@@ -91,9 +101,6 @@ static u32 online_ip(void) {
     if (!online_server(host, sizeof host, &port) || sscanf(host, "%u.%u.%u.%u", &a, &b, &d, &e) != 4) return 0;
     return a << 24 | b << 16 | d << 8 | e;
 }
-
-/* Names of Nintendo's servers (the game server, the NAT check servers) are ours while online. */
-static int nintendo_name(const char *name) { return name && strstr(name, "nintendo.net") != NULL; }
 
 /* A dotted IPv4 address (host order), 0 if the name is not one. Station URLs carry addresses
  * this way, and the SDK's resolver (GetAddrInfo) does not work here. */
@@ -132,12 +139,14 @@ HLE_WRAP(71001becd0) {
     const char *name = c->x[1] ? P(const char, c->x[1]) : NULL;
     int ours = nintendo_name(name);
     u32 ip = ours ? online_ip() : dotted_ip(name);
+    if (ip && ours && net_backend && !_strnicmp(name, "nncs2", 5)) ip = NEX_NAT_SECOND;
     if (net_log() && ours) fprintf(stderr, "[online] NEX resolves \"%s\"%s\n", name, ip ? " -> the online server" : "");
     if (ip) {
         st32(c->x[0] + 12, _byteswap_ulong(ip));
         c->x[0] = 1;
         return;
     }
+    if (ours) { c->x[0] = 0; return; }
     f_71001becd0_orig(c);
 }
 
@@ -150,7 +159,7 @@ HLE_WRAP(71000ba850) {
     const char *name = c->x[0] ? P(const char, c->x[0]) : NULL;
     int ours = nintendo_name(name);
     u32 ip = ours ? online_ip() : dotted_ip(name);
-    if (ip && ours && !strncmp(name, "nncs2", 5)) ip = (ip & 0xFFFF0000) | 0xFFFE;
+    if (ip && ours && !_strnicmp(name, "nncs2", 5)) ip = (ip & 0xFFFF0000) | 0xFFFE;
     if (net_log() && ours) fprintf(stderr, "[online] Pia resolves \"%s\"%s\n", name, ip ? " -> the online server" : "");
     if (ip) {
         if (c->x[4]) {
@@ -160,6 +169,7 @@ HLE_WRAP(71000ba850) {
         c->x[0] = 1;
         return;
     }
+    if (ours) { c->x[0] = 0; return; }
     f_71000ba850_orig(c);
 }
 
@@ -229,6 +239,8 @@ typedef struct Stream {
     /* (rollback, online_rb_*) what the game read and sent, for a savestate's load: the last HIST bytes of each */
     u64 taken, sent, resend;   /* (resend < sent after a load: the game sends again what it had sent; left out while it matches) */
     u8 *hist, *shist;
+    int room;
+    u64 deadline;
     int local;               /* to the game server in the game (nex_local) */
 } Stream;
 #define STREAMS 16
@@ -261,6 +273,156 @@ static Stream *stream_of(i32 fd) {
 static void changed(void) {
     WakeAllConditionVariable(&stream_change);
     net_wake();
+}
+
+/* The ENet worker is the sole owner of NativeArena. Guest threads only append
+ * commands under stream_lock. Never call NEX, net_wake or vsock_deliver with
+ * the lock held (poll takes the virtual socket lock before stream_lock). */
+typedef struct RoomCommand {
+    struct RoomCommand *next;
+    NaMessage m;
+    u8 data[];
+} RoomCommand;
+static NativeArena *arena;
+static RoomCommand *first_command, *last_command;
+static unsigned command_count;
+static size_t command_bytes;
+static u32 room_ip;
+static int room_queue(NaMessage m) {
+    /* Reserve space for Close even if a sender has filled the data queue. */
+    if (!room_ip || command_count >= (m.kind == NA_CLOSE ? 1024 : 1024-STREAMS) ||
+        command_bytes + m.size > 1024*1024) return 0;
+    RoomCommand *q = malloc(sizeof *q + m.size);
+    if (!q) return 0;
+    if (m.size) memcpy(q->data, m.data, m.size);
+    q->m = m; q->m.data = q->data; q->next = NULL;
+    if (last_command) last_command->next = q; else first_command = q;
+    last_command = q; command_count++; command_bytes += m.size;
+    return 1;
+}
+static void room_pop(void) {
+    RoomCommand *q = first_command;
+    if (!(first_command = q->next)) last_command = NULL;
+    command_count--; command_bytes -= q->m.size;
+    free(q);
+}
+static void room_reset(void) {
+    while (first_command) room_pop();
+    for (int i = 0; i < STREAMS; i++) {
+        Stream *st = &streams[i];
+        if (!st->room) continue;
+        st->state = S_FAILED; st->err = E_CONNRESET_; st->len = 0; st->room = 0;
+    }
+}
+static void room_deliver(void *ctx, const NaMessage *m) {
+    (void)ctx;
+    if (m->kind == NA_REPLY) {
+        vsock_deliver(m->ip, m->server_port, room_ip, m->port, m->data, (u32)m->size);
+        return;
+    }
+    AcquireSRWLockExclusive(&stream_lock);
+    if (m->kind == NA_RESET) room_reset();
+    else for (int i = 0; i < STREAMS; i++) {
+        Stream *st = &streams[i];
+        if (!st->room || st->gen != m->id || st->eof || st->state == S_FAILED) continue;
+        if (m->kind == NA_OPENED && st->state == S_CONNECTING) {
+            st->state = m->ok ? S_OPEN : S_FAILED;
+            st->err = m->ok ? 0 : E_CONNREFUSED_;
+            fprintf(stderr, "[native-arena] NEX port=%u %s\n", st->dport, m->ok ? "open" : "refused");
+        } else if (m->kind == NA_CLOSE) st->eof = 1;
+        else if (m->kind == NA_BYTES && st->state == S_OPEN) {
+            if (st->len + m->size > HIST) { st->eof = 1; break; }
+            if (!st->buf) st->buf = malloc(HIST);
+            if (!st->buf) { st->eof = 1; break; }
+            st->cap = HIST;
+            memcpy(st->buf + st->len, m->data, m->size);
+            st->len += (u32)m->size;
+        }
+        break;
+    }
+    ReleaseSRWLockExclusive(&stream_lock);
+    changed();
+}
+static uint64_t room_nonce(void *ctx) {
+    (void)ctx;
+    unsigned hi = 0, lo = 0;
+    rand_s(&hi); rand_s(&lo);
+    return (uint64_t)hi << 32 | lo;
+}
+static void room_send(void *ctx, uint32_t dst, const uint8_t *wire, size_t n) {
+    (void)ctx;
+    net_backend->send(room_ip, NA_PORT, dst, NA_PORT, wire, (u32)n);
+}
+int online_room_start(u32 ip) {
+    u8 build[NA_BUILD] = {0};
+    const char *id = rt_module_main.build_id;
+    if (id && strlen(id) >= 2*NA_BUILD) {
+        for (int i = 0; i < NA_BUILD; i++) {
+            unsigned byte;
+            if (sscanf(id + 2*i, "%2x", &byte) != 1) break;
+            build[i] = (u8)byte;
+        }
+    }
+    arena = na_new((NaIo){NULL, room_nonce, room_send, room_deliver}, ip, build, GetTickCount64());
+    AcquireSRWLockExclusive(&stream_lock);
+    room_ip = arena ? ip : 0;
+    ReleaseSRWLockExclusive(&stream_lock);
+    return arena != NULL;
+}
+void online_room_stop(void) {
+    AcquireSRWLockExclusive(&stream_lock);
+    room_ip = 0;
+    room_reset();
+    ReleaseSRWLockExclusive(&stream_lock);
+    na_free(arena); arena = NULL;
+    changed();
+}
+void online_room_receive(u32 ip, const u8 *wire, size_t n) {
+    if (arena) na_receive(arena, ip, wire, n, GetTickCount64());
+}
+void online_room_tick(void) {
+    if (!arena) return;
+    u64 now = GetTickCount64();
+    na_tick(arena, now);
+    int wake = 0;
+    AcquireSRWLockExclusive(&stream_lock);
+    for (int i = 0; i < STREAMS; i++) {
+        Stream *st = &streams[i];
+        if (st->room && st->state == S_CONNECTING && now >= st->deadline) {
+            /* A late Opened must not leave one of the host's eight slots occupied. */
+            room_queue((NaMessage){.kind=NA_CLOSE, .id=st->gen});
+            st->room = 0;
+            st->state = S_FAILED; st->err = E_CONNREFUSED_; wake = 1;
+        }
+    }
+    for (int i = 0; i < 64 && first_command; i++) {
+        RoomCommand *q = first_command;
+        ReleaseSRWLockExclusive(&stream_lock);
+        int sent = na_submit(arena, &q->m);
+        AcquireSRWLockExclusive(&stream_lock);
+        if (!sent) break;
+        room_pop();
+    }
+    ReleaseSRWLockExclusive(&stream_lock);
+    if (wake) changed();
+}
+
+/* Intercept only the two virtual matcher addresses before the room subnet
+ * check. Pia queues five zero warmups before it can start the actual probes. */
+int online_room_probe(u32 ip, u16 port, u32 dst, u16 dport, const void *data, u32 len) {
+    if (dst != NEX_HOST && dst != NEX_NAT_SECOND) return 0;
+    AcquireSRWLockExclusive(&stream_lock);
+    int result = 0;
+    if (room_ip && room_ip == ip) {
+        static const u8 zeros[16] = {0};
+        if (dport == 33334 && len == 16 && !memcmp(data, zeros, 16)) result = 1;
+        else if (dport != NEX_NAT_PORT1 && dport != NEX_NAT_PORT2 && dport != NEX_PIA_KEEPALIVE_PORT) result = -E_CONNREFUSED_;
+        else if (len > NA_PAYLOAD-9) result = -90; /* EMSGSIZE */
+        else result = room_queue((NaMessage){.kind=NA_DATAGRAM, .ip=dst, .port=port, .server_port=dport,
+                                            .data=data, .size=len}) ? 1 : -E_AGAIN_;
+    }
+    ReleaseSRWLockExclusive(&stream_lock);
+    return result;
 }
 
 /* ---- the game server in the game (net_nex.h) ----------------------------------------------------------
@@ -368,6 +530,7 @@ static void nex_leave(void) {
 }
 /* (hle_net.c's sendto) A datagram for the game server's addresses while it is in the game: answered here. */
 int online_nex_datagram(u32 src_ip, u16 sport, u32 dst, u16 dport, const void *data, u32 len) {
+    if (net_backend) return 0;   /* room probes were already handled before the subnet check */
     if ((dst & 0xFFFF) != 0x0001 && (dst & 0xFFFF) != 0xFFFE) return 0;   /* (every datagram of the game comes here: the rest at once) */
     u32 server = online_ip();
     if (!server || (dst != server && dst != ((server & 0xFFFF0000u) | 0xFFFE)) || !nex_local()) return 0;
@@ -398,7 +561,7 @@ static int lobby_address(struct sockaddr_in *out) {
     struct addrinfo hints = {0}, *res = NULL;
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, NULL, &hints, &res) || !res) return 0;
+    if (nintendo_name(host) || getaddrinfo(host, NULL, &hints, &res) || !res) return 0;
     *out = *(struct sockaddr_in *)res->ai_addr;
     out->sin_port = htons(port);
     freeaddrinfo(res);
@@ -499,7 +662,7 @@ int online_stream_connect(i32 fd, u32 ip, u16 port, u32 my_ip, u16 my_port, int 
     u32 server = online_ip();
     if (!server || ip != server) return E_CONNREFUSED_;   /* (no other stream reaches anything) */
     if (net_unreachable() || !my_ip) return E_CONNREFUSED_;   /* (the lobby is gone: Online is too) */
-    int local = nex_local();
+    int local = !net_backend && nex_local();
     NexServer *ns = local ? nex_enter() : NULL;   /* (before stream_lock: the lock order) */
     if (local && !ns) { nex_leave(); return E_CONNREFUSED_; }
     AcquireSRWLockExclusive(&stream_lock);
@@ -515,12 +678,29 @@ int online_stream_connect(i32 fd, u32 ip, u16 port, u32 my_ip, u16 my_port, int 
     if (!st) { ReleaseSRWLockExclusive(&stream_lock); if (local) nex_leave(); return E_MFILE_; }
     memset(st, 0, sizeof *st);
     st->fd = fd;
-    st->gen = ++stream_gen;
+    if (!++stream_gen) ++stream_gen;
+    st->gen = stream_gen;
     st->state = S_CONNECTING;
     st->s = INVALID_SOCKET;
     st->vip = my_ip;
     st->vport = my_port;
     st->dport = port;
+    if (net_backend) {
+        u32 id = st->gen;
+        if (room_ip != my_ip || (port != NEX_AUTH_PORT && port != NEX_SECURE_PORT) ||
+            !room_queue((NaMessage){.kind=NA_OPEN, .id=id, .port=my_port, .server_port=port})) {
+            memset(st, 0, sizeof *st);
+            ReleaseSRWLockExclusive(&stream_lock);
+            return E_CONNREFUSED_;
+        }
+        st->room = 1; st->deadline = GetTickCount64() + CONNECT_MS;
+        while (!nonblock && st->gen == id && st->state == S_CONNECTING)
+            SleepConditionVariableSRW(&stream_change, &stream_lock, INFINITE, 0);
+        int err = nonblock ? E_INPROGRESS_ : st->gen != id ? E_CONNRESET_ : st->err;
+        if (!nonblock && st->gen == id && err) st->reported = 1;
+        ReleaseSRWLockExclusive(&stream_lock);
+        return err;
+    }
     if (local) {   /* (connected at once, to the server in the game; as with a socket that connects quickly, a
                       non-blocking connect still says "in progress" and polls writable) */
         st->local = 1;
@@ -560,6 +740,16 @@ i64 online_stream_send(i32 fd, const void *data, u64 len, int nonblock) {
         st = stream_of(fd);
     }
     i64 r = !st ? -E_NOTCONN_ : st->state == S_CONNECTING ? -E_AGAIN_ : st->state != S_OPEN || st->eof ? -E_PIPE_ : 0;
+    if (!r && st->room) {
+        size_t sent = 0;
+        while (sent < len) {
+            size_t n = len - sent > NA_PAYLOAD-5 ? NA_PAYLOAD-5 : (size_t)(len - sent);
+            if (!room_queue((NaMessage){.kind=NA_BYTES, .id=st->gen, .data=(const u8 *)data+sent, .size=n})) break;
+            sent += n;
+        }
+        ReleaseSRWLockExclusive(&stream_lock);
+        return sent || !len ? (i64)sent : -E_AGAIN_;
+    }
     SOCKET s = st && !r ? st->s : INVALID_SOCKET;
     int local = st && !r && st->local;
     u32 vip = st ? st->vip : 0;
@@ -664,6 +854,7 @@ void online_stream_close(i32 fd) {
     u32 vip = st ? st->vip : 0;
     u16 vport = st ? st->vport : 0, dport = st ? st->dport : 0;
     if (st) {
+        if (st->room) room_queue((NaMessage){.kind=NA_CLOSE, .id=st->gen});
         s = st->s;
         free(st->buf); free(st->hist); free(st->shist);
         memset(st, 0, sizeof *st);   /* (its thread sees its fd gone and stops) */

@@ -1,5 +1,32 @@
 # OpenSmash-Lite 实测状态
 
+## 2026-12-21 Native Arena 集成验收
+
+本节记录当前 Native Arena 改动的结果。下方旧状态保留为历史记录。
+
+Yuzu 房间模式自动启用 `ssbu-native-arena v0.1.0` 的 `NARENA01` v2 协议，UDP 39733，无需额外 UI 开关。`SSBU_NATIVE_ARENA=0` 是可选调试逃生设置。普通 `YW_LDN` 路径保留，模拟器兼容模式继续使用 `SSBU_RB=0`。Nintendo 域名解析经过虚拟地址重定向或失败处理，不向其外部 DNS 回退。
+
+已完成协议和参考实现审阅，补齐可靠流队列上限、同一房间 IP 重连清理、错误 Epoch 不刷新存活时间、连接超时后的关闭命令，以及未初始化 LDN 时的房间 UDP 清理。重复账号 PID 和 `109/48` 查询适配只在 Native Arena 匹配器启用。
+
+| 验证 | 实际结果 |
+| --- | --- |
+| `test_native_arena` | 15 项通过，无跳过。使用参考 Rust 真实传输层及参考 C 匹配器，包含逐字节黄金向量、CRC32、异常包、选举/重选、Epoch、可靠流边界和清理 |
+| 两人/三人离线协议模拟 | Lite 与独立参考对端轮流当匹配房主，登录、复制账号、公房列表、建房、房间码 `109/56 → 109/48`、加房、PIA 两地址三种探测、观战位 app_buffer、进度与赛后房主轮换均通过 |
+| 十组既有 Python 回归 | 89 项通过，涵盖 `test_yuzu_client`、`test_yuzu_launcher`、`test_yuzu_menu`、`test_yuzu_wire`、`test_standalone_defaults`、`test_m2b_cleanup`、`test_lite_pipeline`、`test_lite_presets`、`test_net_results`、`test_quit_notice` |
+| 额外 `test_nex_c` 参考回归 | 43 项通过，验证普通 NEX 匹配行为。既有测试夹具有未关闭管道的 ResourceWarning |
+| Core Release | `dotnet run --project tests/core/OpenSmash.Core.Tests.csproj -c Release`，629 passed，0 failed |
+| Launcher Yuzu UI Release | `dotnet run --project tests/launcher_yuzu_ui/LauncherYuzuUiTests.csproj -c Release`，31 checks passed |
+| 运行时普通编译 | `runtime_compile_check.py` 通过，链接 108 个对象 |
+| 运行时 `--game-dll` | 编译并加载通过，interface 1，480 个 runtime 函数绑定成功 |
+
+已在确认没有运行中的 `ssbu.exe` 后，使用 Lite 的 `deps/venv/Scripts/python.exe -B` 和便携 LLVM/MSVC 工具链完成增量编译及真实游戏重链。最终重链编译的运行时文件共 8 个，链接复用 1712 个对象，新 `build/ssbu.exe` 为 **1,092,376,064 字节**。没有生成或重编译 main，`build/main` 的全部 793 个文件大小与修改时间前后相同。
+
+`build/plugins` 下八个 DLL 完好，包含 `training_modpack.dll` 和 `ml_combo_fx.dll`。所有插件的 SHA-256 和修改时间与开工前一致，插件零重链接。`tools/skyline.py uptodate --tree D:\opensmash\OpenSmash-Lite` 返回无需构建。构建标识在本地提交后写入新程序，测试日志、main 快照、参考目录快照和构建指纹保留在忽略的 `build/checks/na-*` 中。
+
+上述端到端结果属于协议层离线模拟，尚未替代 **Lite ↔ Eden 0.2.0 实机跨端房战验收**。本轮没有验证真实对局画面、逐帧同步或观战渲染，也没有在 Linux/macOS 实机编译。测试产生的游戏进程均退出，用户启动器没有被终止。三个只读参考目录用于读取和快照核对，生成物留在 Lite 的忽略目录。本地提交保留在 `main`，上游推送地址保持 `DISABLED`。
+
+实机验收时，双方先加入同一个 Yuzu/Eden 房间。Eden 朋友使用 0.2.0 和 Native Arena v0.1.0 插件，Lite 无需另装插件或启用开关。双方进入 Online → Battle Arena，先用公房列表加入，再用房间码加入，交换建房者重复一次。完成两人对局后加入第三人，检查观战、赛后轮换、退出重进以及掉线后的重新登录。普通未装插件玩家另用 Local Wireless 验证互通。为排除游戏本身的不同步因素，先对齐双方游戏版本及影响玩法的 Mod。
+
 实测日期：2026-12-20
 
 ## 本轮准备
