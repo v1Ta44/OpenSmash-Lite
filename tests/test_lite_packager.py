@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import urllib.error
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -180,6 +181,27 @@ class PortableTests(unittest.TestCase):
             return (self.assets / address.split("/")[-1]).read_bytes()
         with patch.dict(os.environ, OPENSMASH_RELEASE_DIR="", OPENSMASH_REPO="test/Lite"), patch.object(update, "download", download):
             self.stage()
+            update.apply(self.root, self.work, lambda _: None)
+        self.assert_protected()
+
+    def test_git_hub_atom_fallback_on_rate_limit(self):
+        url = "https://github.com/test/Lite/releases/download/v2.0.0/"
+        atom = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<feed xmlns="http://www.w3.org/2005/Atom">'
+            '<entry><link rel="alternate" type="text/html" '
+            'href="https://github.com/test/Lite/releases/tag/v2.0.0"/></entry>'
+            '</feed>'
+        ).encode("utf-8")
+        def download(address, limit):
+            if address.startswith("https://api.github.com/repos/test/Lite/"):
+                raise urllib.error.HTTPError(address, 403, "rate limit exceeded", {}, None)
+            if address == "https://github.com/test/Lite/releases.atom":
+                return atom
+            self.assertTrue(address.startswith(url), address)
+            return (self.assets / address.split("/")[-1]).read_bytes()
+        with patch.dict(os.environ, OPENSMASH_RELEASE_DIR="", OPENSMASH_REPO="test/Lite"), patch.object(update, "download", download):
+            self.assertIn("Available 2.0.0", self.stage())
             update.apply(self.root, self.work, lambda _: None)
         self.assert_protected()
 

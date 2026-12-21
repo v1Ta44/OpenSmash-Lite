@@ -11,7 +11,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 
 MANIFEST = "opensmash-lite-release.json"
@@ -182,6 +185,43 @@ def download(url, limit):
     return data
 
 
+def _latest_from_atom(repo, channel):
+    """Fallback when api.github.com hits anonymous 403/429 rate limits."""
+    tag_prefix = f"https://github.com/{repo}/releases/tag/"
+    dl_base = f"https://github.com/{repo}/releases/download/"
+    feed = ET.fromstring(download(f"https://github.com/{repo}/releases.atom", 2 << 20))
+    atom = "{http://www.w3.org/2005/Atom}"
+    best = None
+    for entry in feed.findall(atom + "entry")[:15]:
+        link = next((el for el in entry.findall(atom + "link") if el.attrib.get("rel", "alternate") == "alternate"), None)
+        href = link.attrib.get("href", "") if link is not None else ""
+        if not href.lower().startswith(tag_prefix.lower()):
+            continue
+        tag = urllib.parse.unquote(href[len(tag_prefix):])
+        if not tag or any(bad in tag for bad in ("/", "\\", "..", "?", "#")) or any(ch.isspace() for ch in tag):
+            continue
+        prefix = dl_base + urllib.parse.quote(tag, safe=".-_+") + "/"
+        try:
+            raw_manifest = download(prefix + MANIFEST, 2 << 20)
+        except urllib.error.HTTPError as err:
+            if err.code == 404:
+                continue
+            raise
+        m = validate(json.loads(raw_manifest))
+        if m["channel"] != channel:
+            continue
+        def get(name, prefix=prefix):
+            if "/" in name or "\\" in name or ".." in name:
+                raise ValueError("Unsafe asset name: " + name)
+            url = prefix + name
+            if not url.lower().startswith(dl_base.lower()):
+                raise ValueError("Unexpected GitHub asset origin")
+            return download(url, LIMIT)
+        if best is None or version(m["version"]) > version(best[0]["version"]):
+            best = m, get
+    return best or (None, None)
+
+
 def latest(root):
     config = read(path_at(root, "portable/update.json"))
     channel = config["channel"]
@@ -203,7 +243,12 @@ def latest(root):
     if not repo:
         return None, None
     repo = repo_name(repo)
-    releases = json.loads(download(f"https://api.github.com/repos/{repo}/releases?per_page=30", 4 << 20))
+    try:
+        releases = json.loads(download(f"https://api.github.com/repos/{repo}/releases?per_page=30", 4 << 20))
+    except urllib.error.HTTPError as err:
+        if err.code in (403, 429):
+            return _latest_from_atom(repo, channel)
+        raise
     best = None
     for rel in releases:
         if rel["draft"] or (channel == "stable" and rel["prerelease"]):
