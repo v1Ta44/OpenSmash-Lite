@@ -43,7 +43,7 @@ python -m tools.packager audit dist/releases/2.0.0
 ## 着色器准备与对局验证
 
 - 制作本地完整包时，构建机需要可用的 Windows 编译工具链。打包器会构建并检查 `build/shaderaot.exe`，同时检查 glslang。玩家使用 `--no-toolchain` 制作的包也可以运行增量预编译。工具与着色器缓存版本不符时需要重新制作本地完整包。
-- 默认只从本地缓存选取版本、文件名和头部检查通过的通用顶点及像素着色器，包括匹配 glslang 版本的 SPIR-V 和当前 DXBC。加 `--no-shader-cache` 可省去这批文件。驱动缓存、使用历史和完成标记均不迁移。首次准备会扫描并补齐缺项。完整包内可运行 `deps\python\python.exe tools\shader_aot.py --priority low`。
+- 默认只从本地缓存选取版本、文件名和头部检查通过的通用顶点及像素着色器，包括匹配 glslang 版本的 SPIR-V 和当前 DXBC，并合并压缩为单个 `dump/shadercache/seed.tar.zst` 种子包随完整包分发（避免数万个小文件拖慢打包、压缩和拷贝）。玩家首次双击启动时会自动弹出进度条将其释放到 `dump/shadercache/` 并删除种子包。加 `--no-shader-cache` 可省去这批文件。驱动缓存、使用历史和完成标记均不迁移。首次准备会扫描并补齐缺项。完整包内可运行 `deps\python\python.exe tools\shader_aot.py --priority low`。
 - 公开更新白名单保持不变，排除预编译工具、游戏库、游戏着色器及缓存。旧包若缺少工具，应使用新私有基线验证。不要把本地补丁放入公开更新。
 - 游戏显示设置中的“着色器加载”可即时切换并保存到 `config/display.ini`。默认 `shader_mode = smooth` 按设置帧率共享每帧图形等待预算，60、120、240 FPS 分别为 1.5、0.75、0.375 毫秒。超时可略过当前绘制。`shader_mode = complete` 等待编译结束，遇到未缓存的变体可能长时间停顿。两种模式都保留真实编译失败的处理。
 - `SSBU_SHADER_WAIT_US` 可覆盖流畅模式的图形预算，0 关闭，最大 10000 微秒。两后端的 `SSBU_SHADER_MATCH_WAIT` 默认 2 秒，0 关闭对局等待。首次全量预编译及启动预热时间另计。

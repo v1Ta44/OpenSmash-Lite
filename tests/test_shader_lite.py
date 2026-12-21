@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
-from tools.packager import core, release
+from tools.packager import core, portable_support, release
 import shader_aot as aot
 
 
@@ -61,11 +61,91 @@ class LiteShaders(unittest.TestCase):
             for name, data in {**good, **bad}.items():
                 (cache / name).write_bytes(data)
             core._seed_shaders(plan, "g1002.01100600")
-            self.assertEqual(set(plan.entries), {"dump/shadercache/" + n for n in good})
-            self.assertTrue(all(e.mutable for e in plan.entries.values()))
-            for name in [*plan.entries, "dump/aot/programs.pack", "build/shaderaot.exe"]:
+            self.assertEqual({f.name for f in plan.seed_shaders}, set(good))
+            self.assertEqual(plan.entries, {})
+            self.assertEqual(plan.seed_raw_bytes, sum(len(d) for d in good.values()))
+            for name in [*("dump/shadercache/" + n for n in good), "dump/shadercache/seed.tar.zst",
+                         "dump/aot/programs.pack", "build/shaderaot.exe"]:
                 with self.assertRaises(ValueError):
                     release.audit_file(name, b"test")
+
+    def test_shader_seed_pack_unpack_and_security(self):
+        import io, json, tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            src_cache = root / "src"
+            src_cache.mkdir()
+            pkg = root / "pkg"
+            (pkg / "dump/shadercache").mkdir(parents=True)
+            (pkg / "build").mkdir()
+            (pkg / "dump/exefs").mkdir(parents=True)
+            (pkg / "dump/modules").mkdir(parents=True)
+            (pkg / "deps/python").mkdir(parents=True)
+            (pkg / "tools").mkdir()
+            (pkg / "dump/fonts").mkdir()
+            for rel in ("OpenSmash.Launcher.exe", "build/ssbu.exe", "build/SDL3.dll",
+                        "build/ssbu_glslang.dll", "build/ssbu_game.dll", "dump/exefs/main",
+                        "dump/modules/main.reloc.bin", "dump/modules/romfs.cfg", "dump/modules/aoc.cfg",
+                        "deps/python/python.exe", "tools/install_opensmash.ps1", "dump/fonts/a.ttf"):
+                (pkg / rel).write_bytes(b"ok")
+
+            key = "_vs_1234567890abcdef_00000000_0000000000000000"
+            f1 = src_cache / ("g1002.01100600" + key + ".spv")
+            f2 = src_cache / ("v1002" + key + ".dxbc")
+            f1.write_bytes(struct.pack("<5I", 0x07230203, 0x10000, 0, 1, 0))
+            f2.write_bytes(b"DXBC" + bytes(20) + struct.pack("<II", 32, 0))
+            os.utime(f1, (1700000100, 1700000100))
+            os.utime(f2, (1700000200, 1700000200))
+
+            seed = pkg / portable_support.SHADER_SEED_REL
+            size, digest = core._write_shader_seed([f1, f2], seed, log=lambda *_: None)
+            self.assertGreater(size, 0)
+            self.assertEqual(len(digest), 64)
+
+            info = portable_support.inspect_shader_seed(pkg)
+            self.assertEqual(info["count"], 2)
+            self.assertTrue(info["packed"])
+
+            # prepare(..., unpack_seed=False) must leave seed intact
+            portable_support.prepare(pkg, unpack_seed=False)
+            self.assertTrue(seed.is_file())
+            self.assertFalse((pkg / "dump/shadercache" / f1.name).exists())
+
+            events = []
+            res = portable_support.unpack_shader_seed(pkg, progress=lambda d, t: events.append((d, t)))
+            self.assertEqual(res, {"unpacked": 2, "skipped": 0, "total": 2, "removed": True})
+            self.assertFalse(seed.exists())
+            self.assertTrue(events and events[-1] == (2, 2))
+            self.assertEqual((pkg / "dump/shadercache" / f1.name).read_bytes(), f1.read_bytes())
+            self.assertEqual((pkg / "dump/shadercache" / f2.name).read_bytes(), f2.read_bytes())
+            self.assertEqual(int((pkg / "dump/shadercache" / f1.name).stat().st_mtime), 1700000100)
+            self.assertEqual(int((pkg / "dump/shadercache" / f2.name).stat().st_mtime), 1700000200)
+
+            # second call is a no-op
+            self.assertEqual(portable_support.unpack_shader_seed(pkg),
+                             {"unpacked": 0, "skipped": 0, "total": 0, "removed": False})
+
+            # malicious path traversal entry must be rejected
+            evil_dir = root / "evil"
+            (evil_dir / "dump/shadercache").mkdir(parents=True)
+            evil_seed = evil_dir / portable_support.SHADER_SEED_REL
+            meta = json.dumps({"schema": 1, "count": 1}).encode()
+            with evil_seed.open("wb") as raw, core._open_zstd_writer(raw) as zs, tarfile.open(fileobj=zs, mode="w|") as tar:
+                mi = tarfile.TarInfo(".seed-meta.json"); mi.size = len(meta); tar.addfile(mi, io.BytesIO(meta))
+                ti = tarfile.TarInfo("../evil.spv"); ti.size = 4; tar.addfile(ti, io.BytesIO(b"abcd"))
+            with self.assertRaises(ValueError):
+                portable_support.unpack_shader_seed(evil_dir)
+            self.assertFalse((evil_dir / "dump/evil.spv").exists())
+
+            # symlink entry must be rejected
+            link_seed = evil_dir / portable_support.SHADER_SEED_REL
+            with link_seed.open("wb") as raw, core._open_zstd_writer(raw) as zs, tarfile.open(fileobj=zs, mode="w|") as tar:
+                mi = tarfile.TarInfo(".seed-meta.json"); mi.size = len(meta); tar.addfile(mi, io.BytesIO(meta))
+                ti = tarfile.TarInfo("g1002.01100600" + key + ".spv")
+                ti.type = tarfile.SYMTYPE; ti.linkname = "target"
+                tar.addfile(ti)
+            with self.assertRaises(ValueError):
+                portable_support.unpack_shader_seed(evil_dir)
 
     @unittest.skipUnless(os.name == "nt", "Windows runtime")
     def test_native_match_index_and_frame_policy(self):

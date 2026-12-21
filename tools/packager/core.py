@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import zipfile
 
@@ -22,6 +24,7 @@ from .portable_support import privacy_check
 from .portable_support import safe_file, sha256, sync_build_timestamps, verify
 
 GIB = 1024 ** 3
+SHADER_SEED_TARGET = 'dump/shadercache/seed.tar.zst'
 UTF8_SITE = ('import sys\n'
              'for stream in (sys.stdout, sys.stderr):\n'
              '    if stream is not None and hasattr(stream, "reconfigure"):\n'
@@ -117,6 +120,8 @@ class Plan:
     dirty: bool = False
     fonts_mode: str = ''
     privacy_clean: bool = False
+    seed_shaders: list[Path] = field(default_factory=list)
+    seed_raw_bytes: int = 0
 
     @property
     def size(self):
@@ -133,6 +138,7 @@ class Plan:
             'dirty': self.dirty,
             'toolchain': self.options.toolchain,
             'shader_cache': self.options.shader_cache,
+            'shader_seed_files': len(self.seed_shaders),
             'fonts_mode': self.fonts_mode,
             'privacy_audit': 'ok' if self.privacy_clean else 'pending',
             'warnings': self.warnings,
@@ -468,6 +474,49 @@ def _shader_tool(plan):
     return tag
 
 
+def _open_zstd_writer(raw_stream):
+    if sys.version_info < (3, 14):
+        import zstandard
+        return zstandard.ZstdCompressor(level=3, threads=-1).stream_writer(raw_stream, closefd=False)
+    import compression.zstd as zstd_mod
+    return zstd_mod.ZstdFile(raw_stream, mode='wb', level=3)
+
+
+def _write_shader_seed(seed_files: list[Path], destination: Path, log=print) -> tuple[int, str]:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(destination.name + '.partial')
+    meta_bytes = json.dumps({'schema': 1, 'count': len(seed_files)}, separators=(',', ':')).encode('utf-8')
+    with temporary.open('wb') as raw:
+        with _open_zstd_writer(raw) as zstream:
+            with tarfile.open(fileobj=zstream, mode='w|') as tar:
+                meta = tarfile.TarInfo(name='.seed-meta.json')
+                meta.size = len(meta_bytes)
+                meta.mtime = 0
+                meta.mode = 0o644
+                meta.uid = 0
+                meta.gid = 0
+                meta.uname = ''
+                meta.gname = ''
+                tar.addfile(meta, io.BytesIO(meta_bytes))
+                for src in seed_files:
+                    st = src.stat()
+                    info = tarfile.TarInfo(name=src.name)
+                    info.size = st.st_size
+                    info.mtime = int(st.st_mtime)
+                    info.mode = 0o644
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = ''
+                    info.gname = ''
+                    with src.open('rb') as handle:
+                        tar.addfile(info, handle)
+    os.replace(temporary, destination)
+    seed_bytes = destination.stat().st_size
+    seed_sha = sha256(destination)
+    log(f'Packed shader seed: {len(seed_files)} files -> {seed_bytes / (1024 ** 2):.1f} MiB')
+    return seed_bytes, seed_sha
+
+
 def _seed_shaders(plan, tag):
     # Incremental preparation checks coverage and writes this installation's own completion markers.
     import shader_aot
@@ -480,6 +529,7 @@ def _seed_shaders(plan, tag):
     exact = 'g' + str(int(base[1:]) + int(shader_aot.EXACT_F16.search(header).group(1))) + '.' + library
     dxbc = 'v' + str(shader_aot.dxbc_version(root))
     pattern = re.compile(r'(.+?)_(vs|ps)_[0-9a-f]{16}_[0-9a-f]{8}_0{16}\.(dxbc|spv)')
+    items = []
     for file in folder.iterdir():
         m = pattern.fullmatch(file.name)
         if not m or file.is_symlink() or not file.is_file():
@@ -495,7 +545,10 @@ def _seed_shaders(plan, tag):
                 continue
         elif len(head) < 32 or head[:4] != b'DXBC' or struct.unpack_from('<I', head, 24)[0] != size:
             continue
-        add(plan, file, 'dump/shadercache/' + file.name)
+        items.append((file.name, file, size))
+    items.sort(key=lambda item: item[0])
+    plan.seed_shaders = [file for _, file, _ in items]
+    plan.seed_raw_bytes = sum(size for _, _, size in items)
 
 
 def _add_clean_dump_and_mods(plan):
@@ -777,7 +830,7 @@ def compile_launcher(log=print) -> Path:
         raise PackError('C# compiler unavailable; build assets/PortableLauncher.exe on Windows first.')
     prebuilt.parent.mkdir(parents=True, exist_ok=True)
     cmd = [str(csc), '/nologo', '/target:winexe', '/platform:x64',
-           '/reference:System.Windows.Forms.dll']
+           '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll']
     ico = split.ROOT / 'media/opensmash.ico'
     if ico.is_file():
         cmd.append('/win32icon:' + str(ico))
@@ -870,7 +923,7 @@ def build(plan: Plan, log=print, progress=None) -> Path:
             raise PackError('Refusing to use an existing non-packager staging directory: ' + str(stage))
         atomic_json(marker, {'source': str(options.source), 'output': str(output)})
         existing_bytes = sum(p.stat().st_size for p in stage.rglob('*') if p.is_file() and not p.is_symlink())
-        needed = max(0, plan.size - existing_bytes) + 256 * 1024 ** 2
+        needed = max(0, plan.size + plan.seed_raw_bytes - existing_bytes) + 256 * 1024 ** 2
         free = shutil.disk_usage(output.parent).free
         if free < needed:
             raise PackError(f'Insufficient free space: need at least {plan.size / GIB:.2f} GiB plus 256 MiB')
@@ -936,6 +989,11 @@ def build(plan: Plan, log=print, progress=None) -> Path:
             target.write_bytes(content)
             records.append({'path': name, 'bytes': len(content), 'sha256': hashlib.sha256(content).hexdigest(), 'mutable': is_mutable(name)})
             used.add(name.casefold())
+        if plan.seed_shaders:
+            seed_dest = safe_file(stage, SHADER_SEED_TARGET)
+            seed_bytes, seed_sha = _write_shader_seed(plan.seed_shaders, seed_dest, log)
+            records.append({'path': SHADER_SEED_TARGET, 'bytes': seed_bytes, 'sha256': seed_sha, 'mutable': True})
+            used.add(SHADER_SEED_TARGET.casefold())
         shutil.copyfile(launcher, stage / 'OpenSmash.exe')
         records.append({'path': 'OpenSmash.exe', 'bytes': launcher.stat().st_size, 'sha256': sha256(launcher), 'mutable': False})
         used.add('opensmash.exe')

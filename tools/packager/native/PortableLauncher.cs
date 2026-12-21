@@ -1,7 +1,9 @@
 using System;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 
 static class PortableLauncher
@@ -46,7 +48,7 @@ static class PortableLauncher
         return sb.ToString();
     }
 
-    static int Support(string command, bool update = false)
+    static int Support(string command, bool update = false, Action<string> onStderrLine = null)
     {
         var info = new ProcessStartInfo(FileAt(@"deps\python\python.exe"),
              "-B " + Quote(FileAt(update ? @"portable\update.py" : @"portable\support.py")) + " " + command);
@@ -57,15 +59,125 @@ static class PortableLauncher
         info.RedirectStandardError = true;
         info.StandardOutputEncoding = Utf8;
         info.StandardErrorEncoding = Utf8;
-        using (var process = Process.Start(info))
+        var outBuf = new StringBuilder();
+        var errBuf = new StringBuilder();
+        var gate = new object();
+        using (var process = new Process())
         {
-            string output = process.StandardOutput.ReadToEnd();
-            string error = process.StandardError.ReadToEnd();
+            process.StartInfo = info;
+            process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+            {
+                if (e.Data != null) lock (gate) { outBuf.AppendLine(e.Data); }
+            };
+            process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+            {
+                if (e.Data == null) return;
+                lock (gate) { errBuf.AppendLine(e.Data); }
+                if (onStderrLine != null) onStderrLine(e.Data);
+            };
+            process.Start();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
             process.WaitForExit();
-            File.WriteAllText(FileAt(@"portable\bootstrap.log"), output + error, Utf8);
-            if (process.ExitCode != 0) throw new Exception(output + error);
+            string combined = outBuf.ToString() + errBuf.ToString();
+            File.WriteAllText(FileAt(@"portable\bootstrap.log"), combined, Utf8);
+            if (process.ExitCode != 0) throw new Exception(combined);
             return process.ExitCode;
         }
+    }
+
+    static void RunPrepareWithSplash()
+    {
+        Exception failure = null;
+        using (var form = new Form())
+        {
+            form.Text = "OpenSmash Lite";
+            form.FormBorderStyle = FormBorderStyle.FixedDialog;
+            form.StartPosition = FormStartPosition.CenterScreen;
+            form.MaximizeBox = false;
+            form.MinimizeBox = false;
+            form.ControlBox = false;
+            form.ClientSize = new Size(420, 120);
+
+            var title = new Label();
+            title.Text = "首次启动：正在释放预编译着色器缓存，请稍候...";
+            title.SetBounds(20, 18, 380, 24);
+
+            var bar = new ProgressBar();
+            bar.Style = ProgressBarStyle.Marquee;
+            bar.MarqueeAnimationSpeed = 30;
+            bar.SetBounds(20, 48, 380, 22);
+
+            var detail = new Label();
+            detail.Text = "正在准备...";
+            detail.SetBounds(20, 80, 380, 22);
+
+            form.Controls.Add(title);
+            form.Controls.Add(bar);
+            form.Controls.Add(detail);
+
+            form.Shown += delegate
+            {
+                var worker = new Thread(delegate()
+                {
+                    try
+                    {
+                        Support("prepare", false, delegate(string line)
+                        {
+                            if (!line.StartsWith("SEED ")) return;
+                            string[] parts = line.Split(' ');
+                            int done, total;
+                            if (parts.Length < 3 || !int.TryParse(parts[1], out done) || !int.TryParse(parts[2], out total))
+                                return;
+                            try
+                            {
+                                form.BeginInvoke((Action)delegate
+                                {
+                                    if (form.IsDisposed) return;
+                                    if (total > 0)
+                                    {
+                                        if (bar.Style != ProgressBarStyle.Continuous)
+                                        {
+                                            bar.Style = ProgressBarStyle.Continuous;
+                                            bar.Minimum = 0;
+                                            bar.Maximum = 100;
+                                        }
+                                        int pct = (int)Math.Max(0, Math.Min(100, (long)done * 100 / total));
+                                        bar.Value = pct;
+                                        detail.Text = string.Format("已释放 {0:N0} / {1:N0}", done, total);
+                                    }
+                                    else
+                                    {
+                                        detail.Text = string.Format("已释放 {0:N0}", done);
+                                    }
+                                });
+                            }
+                            catch { }
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        failure = ex;
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            form.BeginInvoke((Action)delegate
+                            {
+                                if (!form.IsDisposed) form.Close();
+                            });
+                        }
+                        catch { }
+                    }
+                });
+                worker.IsBackground = true;
+                worker.Start();
+            };
+
+            Application.Run(form);
+        }
+        if (failure != null) throw failure;
     }
 
     static readonly string[] ClearedEnvVars = new[]
@@ -109,8 +221,10 @@ static class PortableLauncher
             Environment.SetEnvironmentVariable("OPENSMASH_PORTABLE", "1");
             Environment.SetEnvironmentVariable("OPENSMASH_ALLOW_MOD_RELINK", null);
             if (File.Exists(FileAt(@"portable\updates\pending.json"))) Support("apply", true);
-            Support(check ? "check" : "prepare");
-            if (check) return 0;
+            if (check) { Support("check"); return 0; }
+            if (cli) Support("prepare --no-seed");
+            else if (!quiet && File.Exists(FileAt(@"dump\shadercache\seed.tar.zst"))) RunPrepareWithSplash();
+            else Support("prepare");
             if (Array.IndexOf(args, "--offline") >= 0)
             {
                 string playLog = FileAt(@"build\play.log");

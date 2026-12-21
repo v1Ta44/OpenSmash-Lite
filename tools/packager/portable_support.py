@@ -9,7 +9,114 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
+
+SHADER_SEED_REL = 'dump/shadercache/seed.tar.zst'
+SHADER_SEED_ENTRY_RE = re.compile(r'^[A-Za-z0-9.]+_(?:vs|ps)_[0-9a-f]{16}_[0-9a-f]{8}_0{16}\.(?:dxbc|spv)$')
+
+
+def _open_zstd_reader(raw_stream):
+    if sys.version_info < (3, 14):
+        import zstandard
+        return zstandard.ZstdDecompressor().stream_reader(raw_stream)
+    import compression.zstd as zstd_mod
+    return zstd_mod.ZstdFile(raw_stream, mode='rb')
+
+
+def inspect_shader_seed(root: Path) -> dict | None:
+    seed = root / SHADER_SEED_REL
+    if not seed.is_file():
+        return None
+    count = 0
+    with seed.open('rb') as raw, _open_zstd_reader(raw) as zstream:
+        with tarfile.open(fileobj=zstream, mode='r|') as tar:
+            first = tar.next()
+            if first is not None and first.name == '.seed-meta.json' and first.isfile():
+                extracted = tar.extractfile(first)
+                if extracted is None:
+                    raise ValueError('Corrupt shader seed metadata')
+                meta = json.loads(extracted.read().decode('utf-8'))
+                if meta.get('schema') != 1 or not isinstance(meta.get('count'), int) or meta['count'] < 0:
+                    raise ValueError('Unsupported shader seed metadata')
+                count = meta['count']
+            else:
+                raise ValueError('Missing .seed-meta.json in shader seed archive')
+    return {'packed': True, 'count': count, 'bytes': seed.stat().st_size}
+
+
+def unpack_shader_seed(root: Path, progress=None) -> dict:
+    seed = root / SHADER_SEED_REL
+    if not seed.is_file():
+        return {'unpacked': 0, 'skipped': 0, 'total': 0, 'removed': False}
+    cache_dir = root / 'dump/shadercache'
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = cache_dir / '.seed.lock'
+    lock = lock_path.open('a+b')
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        if not seed.is_file():
+            return {'unpacked': 0, 'skipped': 0, 'total': 0, 'removed': False}
+        unpacked = 0
+        skipped = 0
+        total = 0
+        done = 0
+        with seed.open('rb') as raw, _open_zstd_reader(raw) as zstream:
+            with tarfile.open(fileobj=zstream, mode='r|') as tar:
+                for idx, member in enumerate(tar):
+                    if idx == 0 and member.name == '.seed-meta.json' and member.isfile():
+                        extracted = tar.extractfile(member)
+                        if extracted is None:
+                            raise ValueError('Corrupt shader seed metadata')
+                        meta = json.loads(extracted.read().decode('utf-8'))
+                        if meta.get('schema') != 1 or not isinstance(meta.get('count'), int) or meta['count'] < 0:
+                            raise ValueError('Unsupported shader seed metadata')
+                        total = meta['count']
+                        if progress:
+                            progress(0, total)
+                        continue
+                    if (not member.isfile() or '/' in member.name or '\\' in member.name
+                            or '..' in member.name or not SHADER_SEED_ENTRY_RE.fullmatch(member.name)):
+                        raise ValueError('Unsafe shader seed entry: ' + member.name)
+                    dest = cache_dir / member.name
+                    if not dest.resolve().is_relative_to(cache_dir.resolve()):
+                        raise ValueError('Shader seed entry escapes cache directory: ' + member.name)
+                    if dest.is_file() and dest.stat().st_size == member.size:
+                        skipped += 1
+                    else:
+                        src = tar.extractfile(member)
+                        if src is None:
+                            raise ValueError('Unreadable shader seed entry: ' + member.name)
+                        tmp = dest.with_name(dest.name + '.partial')
+                        with tmp.open('wb') as out:
+                            while True:
+                                chunk = src.read(1024 * 1024)
+                                if not chunk:
+                                    break
+                                out.write(chunk)
+                        os.replace(tmp, dest)
+                        if member.mtime > 0:
+                            os.utime(dest, (member.mtime, member.mtime))
+                        unpacked += 1
+                    done += 1
+                    if progress and (done % 250 == 0):
+                        progress(done, total)
+        if progress:
+            progress(done, total or done)
+        seed.unlink()
+        return {'unpacked': unpacked, 'skipped': skipped, 'total': total or done, 'removed': True}
+    finally:
+        lock.close()
+        try:
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 PRIVACY_FORBIDDEN_DIRS = (
     'save', 'save_backups', 'album', 'screenshots', 'captures', 'miis',
@@ -180,7 +287,7 @@ def privacy_check(root: Path) -> dict:
     return {'ok': not findings, 'findings': findings}
 
 
-def prepare(root: Path) -> dict:
+def prepare(root: Path, unpack_seed: bool = True, emit_seed_progress: bool = False) -> dict:
     """Refresh only machine-dependent hints; all ROM paths stay relative to root."""
     required = [
         'OpenSmash.Launcher.exe', 'build/ssbu.exe', 'build/SDL3.dll',
@@ -203,11 +310,18 @@ def prepare(root: Path) -> dict:
     if recorded != current_root:
         sync_build_timestamps(root)
         marker.write_text(current_root + '\n', encoding='utf-8')
-    return {'ok': True, 'root': str(root), 'python': sys.executable, 'fonts': fonts}
+    result = {'ok': True, 'root': str(root), 'python': sys.executable, 'fonts': fonts}
+    if unpack_seed:
+        cb = (lambda d, t: print(f'SEED {d} {t}', file=sys.stderr, flush=True)) if emit_seed_progress else None
+        result['shader_seed'] = unpack_shader_seed(root, progress=cb)
+    return result
 
 
 def check(root: Path) -> dict:
-    result = prepare(root)
+    result = prepare(root, unpack_seed=False)
+    seed_info = inspect_shader_seed(root)
+    if seed_info is not None:
+        result['shader_seed'] = seed_info
     code = (
         'import importlib, sys; '
         'from Cryptodome.Cipher import AES; '
@@ -280,6 +394,7 @@ def main(argv=None) -> int:
     parser.add_argument('command', choices=['prepare', 'check', 'verify', 'privacy'])
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument('--strict', action='store_true')
+    parser.add_argument('--no-seed', action='store_true')
     args = parser.parse_args(argv)
     root = args.root.resolve()
     try:
@@ -290,7 +405,7 @@ def main(argv=None) -> int:
         elif args.command == 'privacy':
             result = privacy_check(root)
         else:
-            result = prepare(root)
+            result = prepare(root, unpack_seed=not args.no_seed, emit_seed_progress=not args.no_seed)
         code = 0 if result['ok'] else 1
     except Exception as error:
         result, code = {'ok': False, 'error': str(error)}, 1
