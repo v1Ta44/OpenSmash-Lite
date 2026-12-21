@@ -477,9 +477,9 @@ def _add_clean_dump_and_mods(plan):
         add(plan, plugins.WORK / rel, rel)
         # Distribution cache is bound to the translated inputs and DLL content, never the compiler's install path.
         generated(plan, rel + '.portable', sha256(plugins.WORK / rel))
-    generated(plan, 'dump/skyline/plugins.txt', '\n'.join(plugins.CORE) + '\n')
-    generated(plan, 'dump/skyline/plugin_dlls.txt', ''.join(f'build/plugins/{m}.dll\n' for m in plugins.CORE))
-    generated(plan, 'dump/skyline/mods.txt', '')
+    generated(plan, 'dump/skyline/plugins.txt', '\n'.join(plugins.ALL) + '\n')
+    generated(plan, 'dump/skyline/plugin_dlls.txt', ''.join(f'build/plugins/{m}.dll\n' for m in plugins.ALL))
+    generated(plan, 'dump/skyline/mods.txt', 'TrainingModpack\n')
     generated(plan, 'dump/skyline/plugins.json', json.dumps(records, indent=1) + '\n')
     generated(plan, 'dump/skyline/csk.json', '[]\n')
     generated(plan, 'dump/skyline/paramconfig.json', '{"entries":[]}\n')
@@ -504,7 +504,7 @@ def _add_clean_dump_and_mods(plan):
     generated(plan, 'dump/mods/applied.json',
               json.dumps({'mods': [], 'files': 0, 'skipped': {}, 'arcropolis': has_arcropolis}) + '\n')
     generated(plan, 'mods/mods.json', json.dumps({'order': ['TrainingModpack'],
-              'mods': {'TrainingModpack': {'enabled': False}}, 'code_patches': True}))
+              'mods': {'TrainingModpack': {'enabled': True}}, 'code_patches': True}))
     if (source / 'dump/aot/programs.pack').is_file():
         add(plan, source / 'dump/aot/programs.pack', 'dump/aot/programs.pack')
     if plan.options.shader_cache:

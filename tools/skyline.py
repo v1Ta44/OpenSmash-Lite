@@ -1244,8 +1244,6 @@ def cache_mod_plugins(tree, jobs, log=print, quiet=False):
     Already linked standard plugins stay in the program. Returns the module names that translated."""
     if os.name != "nt":   # (macOS and Linux load no plugin DLLs: a mod's plugin is compiled into the program,
         return []         # which game_link_reason links again for: unbuilt_mod_plugin)
-    import cc
-    import recomp
     p = Paths(tree)
     out_dir = os.path.join(tree, "build", "plugins")
     os.makedirs(out_dir, exist_ok=True)
@@ -1263,9 +1261,11 @@ def cache_mod_plugins(tree, jobs, log=print, quiet=False):
         if mod.startswith("(standard) ") and built_in(tree, name):
             continue
         folder = os.path.join(p.build, name)
-        if not os.path.isfile(os.path.join(folder, "manifest.tsv")):
-            raise RuntimeError(f"{mod}: {name} has no C yet")
         if not dll_current(tree, name):
+            if not os.path.isfile(os.path.join(folder, "manifest.tsv")):
+                raise RuntimeError(f"{mod}: {name} has no C yet")
+            import cc
+            import recomp
             log(f"translating {name}")
             if not recomp.compile_dir(folder, max(1, jobs)):
                 raise RuntimeError(f"{name}: this plugin did not compile")

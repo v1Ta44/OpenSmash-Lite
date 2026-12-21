@@ -151,7 +151,7 @@ def annotate(tree, m):
     except Exception:
         m["about"] = ""
     try:
-        m["online"] = (packs.online_safety(folder) or {}).get("level") or ""
+        m["online"] = "" if m["name"] == "TrainingModpack" else (packs.online_safety(folder) or {}).get("level") or ""
     except Exception:
         m["online"] = ""
     m["new_slots"] = False

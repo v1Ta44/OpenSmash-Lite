@@ -212,6 +212,8 @@ def online_safety(folder):
     """{"level": "unsafe" | "same" | "caution" | "safe", "reasons": [...], "same": [...]} for an installed mod, from
     its files. "same": fine in public lobbies' terms (no gameplay edge) but more than a look, so every player in an
     online room needs it too; "same" also lists that for an unsafe mod."""
+    if os.path.basename(os.path.normpath(folder)) == "TrainingModpack":
+        return {"level": "unknown", "reasons": [], "same": []}
     try:
         stamp = max(os.path.getmtime(folder), os.path.getmtime(os.path.join(folder, "config.json"))
                     if os.path.exists(os.path.join(folder, "config.json")) else 0)

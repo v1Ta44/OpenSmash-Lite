@@ -15,7 +15,7 @@ python -m tools.packager portable --version 1.0.0 --no-toolchain --no-shader-cac
 
 - `split` 复用已生成的 C 源码，需要 build/main、subsdk0、sdk 和 nro 下的 lua2cpp 模块未被 trim。先确认这份构建支持 Training。编译副本位于 build/lite-split，使用 recomp.py link --game-dll。游戏库只链接游戏模块。开发用 build/ssbu.exe 不参与替换。重新运行可复用对象文件和未改变的游戏库。
 - `portable` 默认复制工具链和可迁移着色器缓存。加 `--zip` 可另建 ZIP64。可用 `--plan` 检查计划，仍会准备插件缓存并检查游戏库。可选参数包括 `--python-home`、`--site-packages`、`--webview`、`--runtime`、`--launcher` 和 `--out dist/private/新目录`。中断后使用相同命令恢复，已复制的文件会重新计算散列。最终目录已存在时拒绝覆盖。
-- 只从已跟踪源文件、固定运行库和明确的游戏、字体、插件输入组装新目录。重写 RomFS 引用，清空原机路径，默认离线。保留 Yuzu 的 enet、zstd 和 Native Arena。Training 的三个 NRO 使用固定 SHA-256 验证，独立的新 mods.json 默认关闭 Training。其他自装 Mod、账号、配置、密钥、存档、日志、Discord SDK 均不进入包。
+- 只从已跟踪源文件、固定运行库和明确的游戏、字体、插件输入组装新目录。重写 RomFS 引用，清空原机路径，默认离线。保留 Yuzu 的 enet、zstd 和 Native Arena。Training 的三个 NRO 使用固定 SHA-256 验证，独立的新 mods.json 默认开启 Training。其他自装 Mod、账号、配置、密钥、存档、日志、Discord SDK 均不进入包。
 - 直接双击 `OpenSmash.exe`。启动器、WebView2 和 Python 使用本包路径。首次运行前可用 `deps\python\python.exe portable\support.py privacy` 检查纯净状态。运行后产生的配置和存档是正常的。日常使用 Verify Files.bat 或 `deps\python\python.exe portable\support.py verify`，仅制作阶段校验可变文件时加 `--strict`。
 
 ## 轻量发布

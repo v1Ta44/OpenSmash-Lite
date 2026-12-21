@@ -274,6 +274,54 @@ class PortableTests(unittest.TestCase):
         self.assertEqual(update.apply(self.root, self.work, lambda _: None), "No pending update")
         self.assertEqual(list(self.work.glob("running-*.exe")), [])
 
+    def test_portable_cache_mod_plugins_without_manifest_and_training_badge(self):
+        import hashlib
+        from unittest import mock
+        import os_mods
+        import skyline
+        sys.path.insert(0, str(ROOT / "tools/modmanager"))
+        import packs
+
+        tree = self.root / "portable_tree"
+        (tree / "portable-manifest.json").parent.mkdir(parents=True, exist_ok=True)
+        (tree / "portable-manifest.json").write_text("{}", encoding="utf-8")
+        plug_src = tree / "skyline/plugins/libnro_hook.nro"
+        plug_src.parent.mkdir(parents=True, exist_ok=True)
+        plug_src.write_bytes(b"fake-nro")
+        dll = tree / "build/plugins/nro_hook.dll"
+        dll.parent.mkdir(parents=True, exist_ok=True)
+        dll.write_bytes(b"fake-dll")
+        (tree / "build/plugins/nro_hook.dll.portable").write_text(
+            hashlib.sha256(b"fake-dll").hexdigest(), encoding="utf-8")
+        nro_dir = tree / "build/nro/nro_hook"
+        nro_dir.mkdir(parents=True, exist_ok=True)
+        (nro_dir / "g_module.c").write_text("// ok\n", encoding="utf-8")
+        (nro_dir / "translation.sha256").write_text("stamp", encoding="utf-8")
+        (tree / "dump/skyline").mkdir(parents=True, exist_ok=True)
+        (tree / "dump/skyline/plugins.json").write_text(json.dumps({
+            "BID1": {"module": "nro_hook", "mod": "(standard) libnro_hook.nro",
+                     "file": "skyline/plugins/libnro_hook.nro"}
+        }), encoding="utf-8")
+
+        with mock.patch.object(skyline, "turned_on", return_value=[("(standard) libnro_hook.nro", str(plug_src))]), \
+             mock.patch.object(skyline, "nro_build_id", return_value="BID1"), \
+             mock.patch.object(skyline, "built_in", return_value=False), \
+             mock.patch.object(skyline, "dll_current", return_value=True):
+            ready = skyline.cache_mod_plugins(str(tree), jobs=1, quiet=True)
+        self.assertEqual(ready, ["nro_hook"])
+        self.assertEqual((tree / "dump/skyline/plugin_dlls.txt").read_text(encoding="utf-8"),
+                         "build/plugins/nro_hook.dll\n")
+
+        # TrainingModpack should have no "online unsafe" badge.
+        tmod = tree / "mods/TrainingModpack"
+        (tmod / "atmosphere/contents/01006A800016E000/romfs/skyline/plugins").mkdir(parents=True, exist_ok=True)
+        (tmod / "atmosphere/contents/01006A800016E000/romfs/skyline/plugins/libtraining_modpack.nro").write_bytes(b"nro")
+        self.assertEqual(packs.online_safety(str(tmod))["level"], "unknown")
+        info = {"name": "TrainingModpack"}
+        import mods
+        os_mods.annotate(mods.Tree(str(tree)), info)
+        self.assertEqual(info["online"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

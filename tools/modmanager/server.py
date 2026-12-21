@@ -338,7 +338,7 @@ class App:
                     m["local_image"] = f"/local/{urllib.parse.quote(m['name'])}/{img}"
                     break
             m["new_slots"] = has_new_slots(folder)
-            m["online"] = packs.online_safety(folder)
+            m["online"] = {"level": "unknown", "reasons": [], "same": []} if m["name"] == "TrainingModpack" else packs.online_safety(folder)
             m["plugins"] = mods.plugins(folder)
             m["plugin_state"] = skyline.plugin_state(self.tree.root, m["name"], m["plugins"]) if m["plugins"] else []
             m["about"] = describe.describe(folder)
@@ -395,6 +395,7 @@ class App:
             out = packs.saved_packs(t)
             for p in out:
                 p["unsafe"] = [m.get("title") or m["name"] for m in p["mods"] if (n := packs.local_name(t, m))
+                               and n != "TrainingModpack"
                                and packs.online_safety(os.path.join(t.mods, n))["level"] == "unsafe"]
             return {"packs": out}
         if path == "/api/plugins/standard":   # (the community plugins: version, fetched, whether they run here)
