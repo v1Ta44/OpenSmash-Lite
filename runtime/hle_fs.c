@@ -393,6 +393,7 @@ typedef struct Handle {
     HANDLE host;              /* host file */
     char texture_path[600];
     int system_save;          /* the game's system save (system_data.bin): its text language is the chosen one */
+    int virtual_save_lang, virtual_save_lang_value;   /* plugin-init virtual system_data.bin before first save exists */
     u64 offset, size;         /* rom file: data offset in the RomFS image and length */
     u64 accessor;             /* arc file: guest nn-fuse IFile */
     char **names; u8 *types; u64 *sizes; i64 count, next;   /* directory listing */
@@ -1553,6 +1554,13 @@ HLE(_ZN2nn2fs6CommitEPKc) {
 }
 
 /* ---- queries --------------------------------------------------------------------- */
+int skyline_in_plugin_init(void);               /* (hle_skyline.c) */
+int desired_save_language(const char **code);   /* (hle_env.c) */
+static int is_system_save_leaf(const char *rest) {
+    const char *leaf = rest;
+    for (const char *s = rest; *s; s++) if (*s == '/' || *s == '\\' || *s == ':') leaf = s + 1;
+    return !_stricmp(leaf, "system_data.bin");
+}
 HLE(_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc) {
     const char *rest;
     ready();
@@ -1572,6 +1580,8 @@ HLE(_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc) {
         u32 r = save_rel(m, rest, rel, sizeof rel);
         int type = r ? 0 : view(m, rel, path, sizeof path);
         LeaveCriticalSection(&jlock);
+        if (!r && !type && skyline_in_plugin_init() && is_system_save_leaf(rest) && desired_save_language(NULL) >= 0)
+            type = 1;
         if (r || !type) { c->x[0] = r ? r : R_PATH_NOT_FOUND; return; }
         st32(c->x[0], type == 2 ? DIR_ENTRY : FILE_ENTRY);
     } else {
@@ -1613,13 +1623,24 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
         u32 r = arc_call(c, m->accessor, FUSE_OPEN_FILE, 0, H2G(rest), OPEN_READ, 0, &h.accessor);
         if (r || !h.accessor) { c->x[0] = r ? r : R_HOST_FAILURE; return; }
     } else if (m->kind == M_SAVE) {
-        const char *leaf = rest;
-        for (const char *s = rest; *s; s++) if (*s == '/' || *s == '\\' || *s == ':') leaf = s + 1;
-        h.system_save = !(mode & OPEN_WRITE) && !_stricmp(leaf, "system_data.bin");
+        h.system_save = !(mode & OPEN_WRITE) && is_system_save_leaf(rest);
         EnterCriticalSection(&jlock);   /* (held until the handle is in the table: Commit looks for writers there) */
         u32 r = save_open(m, rest, &h);
+        if (r == R_PATH_NOT_FOUND && h.system_save && skyline_in_plugin_init()) {
+            const char *code = NULL;
+            int lang = desired_save_language(&code);
+            if (lang >= 0) {
+                h.host = NULL;
+                h.size = LANGUAGE_SAVE_FILE_SIZE;
+                h.virtual_save_lang = 1;
+                h.virtual_save_lang_value = lang;
+                r = 0;
+                fprintf(stderr, "[fs] plugin init with no save yet: reporting system_data.bin text language %d (%s)\n",
+                        lang, code ? code : "?");
+            }
+        }
         u64 v = r ? 0 : new_handle(h);
-        if (!r && !v) { CloseHandle(h.host); r = R_TOO_MANY_HANDLES; }
+        if (!r && !v) { if (h.host) CloseHandle(h.host); r = R_TOO_MANY_HANDLES; }
         LeaveCriticalSection(&jlock);
         if (r) { c->x[0] = r; return; }
         st64(c->x[0], v);
@@ -1678,6 +1699,12 @@ static u64 read_at(Handle *h, i64 offset, void *buf, u64 size) {
     if (offset < 0 || (u64)offset > total) return ~0ull;
     if (size > total - (u64)offset) size = total - (u64)offset;
     if (!size) return 0;
+    if (h->virtual_save_lang) {
+        memset(buf, 0, (size_t)size);
+        if ((u64)offset <= LANGUAGE_SAVE_OFFSET && LANGUAGE_SAVE_OFFSET - (u64)offset < size)
+            ((u8 *)buf)[LANGUAGE_SAVE_OFFSET - (u64)offset] = (u8)h->virtual_save_lang_value;
+        return size;
+    }
     int ok = h->host ? pread_all(h->host, (u64)offset, buf, size) : rom_read(h->offset + (u64)offset, buf, size);
     if (ok && h->system_save) system_save_language(total, offset, buf, size);
     /* Costume inference reads headers, not pixels: only a full load needs a snapshot. */

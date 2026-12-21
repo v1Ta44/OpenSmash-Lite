@@ -36,6 +36,7 @@ HLE(_ZN2nn2oe25TryPopNotificationMessageEPj) { c->x[0] = 0; }       /* no messag
  * language (not its regional format), or LANG / LC_ALL elsewhere. Asked once; logged once. */
 static u64 desired_code;
 static const char *chosen_language;   /* the pick when SSBU_LANGUAGE or display.ini named a language the game has */
+static const char *effective_language; /* always set to language_pick(name), whether chosen or from OS */
 static BOOL CALLBACK find_language(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     (void)once; (void)param; (void)ctx;
     char name[96] = "", from[32] = "SSBU_LANGUAGE";
@@ -60,6 +61,7 @@ static BOOL CALLBACK find_language(PINIT_ONCE once, PVOID param, PVOID *ctx) {
 #endif
     }
     const char *pick = language_pick(name);
+    effective_language = pick;
     u64 v = 0;
     memcpy(&v, pick, strlen(pick));
     fprintf(stderr, "[env] the game's language: %s (from %s, \"%s\")\n", pick, from, name);
@@ -80,6 +82,14 @@ int save_language_wanted(const char **code) {
     desired_language();
     if (code) *code = chosen_language;
     return chosen_language ? language_save_value(chosen_language) : -1;
+}
+/* (hle_fs.c) The game's effective text language (chosen or OS-detected), as the save keeps it
+ * (language.h). Used during Skyline plugin init when no system_data.bin exists yet so ARCropolis
+ * detects the same region the game will use on first boot instead of falling back to UsEnglish. */
+int desired_save_language(const char **code) {
+    desired_language();
+    if (code) *code = effective_language;
+    return effective_language ? language_save_value(effective_language) : -1;
 }
 HLE(_ZN2nn2oe18GetDesiredLanguageEv) { c->x[0] = desired_language(); }   /* a LanguageCode, by value */
 HLE(_ZN2nn2oe25GetProgramTotalActiveTimeEv) { c->x[0] = rt_now_ns(); }

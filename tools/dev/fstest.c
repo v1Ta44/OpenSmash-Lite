@@ -89,6 +89,13 @@ void rt_fatal(const char *fmt, ...) {
 }
 void account_save_id(u64 uid[2]) { (void)uid; }
 int save_language_wanted(const char **code) { if (code) *code = NULL; return -1; }   /* (hle_env.c: no language chosen) */
+static int fake_plugin_init;
+static int fake_desired_lang = -1;
+int skyline_in_plugin_init(void) { return fake_plugin_init; }
+int desired_save_language(const char **code) {
+    if (code) *code = fake_desired_lang == 8 ? "zh-Hans" : NULL;
+    return fake_desired_lang;
+}
 
 static int failures, checks;
 static int is(const char *text, const char *want) { return text && !strcmp(text, want); }   /* (NULL: not there) */
@@ -607,6 +614,33 @@ static void checks_all(DWORD live_pid) {
     read_only(path);
     CHECK(mount_save() == 0 && t_write("save:/ro1.bin", 0, "RO1-new", 0, NULL) == 0 && t_delete("save:/ro2.bin") == 0, "a read-only file written, another deleted");
     CHECK(commit("save") == 0 && is(h_save("ro1.bin"), "RO1-new") && !h_save("ro2.bin") && !h_exists(h_beside("commit")), "Commit of read-only files");
+    unmount("save");
+
+    /* first-boot virtual system_data.bin during Skyline plugin init */
+    CHECK(mount_save() == 0, "MountSaveData for plugin-init save language check");
+    CHECK(h_save("save_data\\system_data.bin") == NULL, "no system_data.bin on disk before check");
+    u64 vh = 0;
+    fake_plugin_init = 0;
+    fake_desired_lang = 8;
+    CHECK(t_type("save:/save_data/system_data.bin") == -1, "outside plugin init: missing system_data.bin type is not found");
+    CHECK(t_open("save:/save_data/system_data.bin", OPEN_READ, &vh) == R_PATH_NOT_FOUND, "outside plugin init: missing system_data.bin open is not found");
+    fake_plugin_init = 1;
+    CHECK(t_type("save:/save_data/system_data.bin") == FILE_ENTRY, "in plugin init: missing system_data.bin reports FILE_ENTRY");
+    CHECK(t_open("save:/save_data/system_data.bin", OPEN_READ | OPEN_WRITE, &vh) == R_PATH_NOT_FOUND, "in plugin init: write-mode does not get virtual handle");
+    CHECK(t_open("save:/save_data/system_data.bin", OPEN_READ, &vh) == 0, "in plugin init: read-only open returns virtual handle");
+    u64 vsize = 0, vgot = 0;
+    u8 vbyte = 0xFF, vzero[4] = {1, 2, 3, 4};
+    CHECK(call(hle__ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE, G(&vsize), vh, 0, 0, 0) == 0 && vsize == LANGUAGE_SAVE_FILE_SIZE,
+          "in plugin init: virtual system_data.bin size is %llu", (unsigned long long)vsize);
+    CHECK(call(hle__ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm, G(&vgot), vh, LANGUAGE_SAVE_OFFSET, G(&vbyte), 1) == 0 && vgot == 1 && vbyte == 8,
+          "in plugin init: virtual system_data.bin byte at offset %#x is %u", LANGUAGE_SAVE_OFFSET, vbyte);
+    CHECK(call(hle__ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm, G(&vgot), vh, 0, G(vzero), sizeof vzero) == 0 && vgot == sizeof vzero &&
+          !vzero[0] && !vzero[1] && !vzero[2] && !vzero[3], "in plugin init: virtual system_data.bin prefix bytes are zero");
+    t_close(vh);
+    CHECK(h_save("save_data\\system_data.bin") == NULL, "in plugin init: nothing written to disk");
+    fake_plugin_init = 0;
+    fake_desired_lang = -1;
+    CHECK(t_open("save:/save_data/system_data.bin", OPEN_READ, &vh) == R_PATH_NOT_FOUND, "after plugin init: missing system_data.bin open is not found again");
     unmount("save");
 }
 

@@ -1812,6 +1812,8 @@ static void fighter_setup(Cpu *c) {
  * before still links and the header - which every object's cache key includes - does not change.) */
 static volatile int plugin_patches_on;
 int rt_plugin_patches_on(void) { return __atomic_load_n(&plugin_patches_on, __ATOMIC_ACQUIRE); }
+static volatile int plugin_init_active;
+int skyline_in_plugin_init(void) { return __atomic_load_n(&plugin_init_active, __ATOMIC_ACQUIRE); }
 
 void skyline_load_plugins(Cpu *c) {
     static int done;
@@ -1905,12 +1907,14 @@ void skyline_load_plugins(Cpu *c) {
         ExitProcess(1);
     }
     if (count > 0) __atomic_store_n(&plugin_patches_on, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&plugin_init_active, 1, __ATOMIC_RELEASE);
     for (int i = 0; i < count; i++) {
         u64 entry = rt_module_export(bases[i], "main");
         fprintf(stderr, "[skyline] plugin %s at %#llx: running main\n", names[i], (unsigned long long)bases[i]);
         if (entry) rt_call(c, entry);
         fprintf(stderr, "[skyline] plugin %s: main returned\n", names[i]);
     }
+    __atomic_store_n(&plugin_init_active, 0, __ATOMIC_RELEASE);
     char csk_names[CSK_COPIES][sizeof CSK_NAME + 8];
     for (int k = 0; k <= 8 && csk_copies < CSK_COPIES; k++) {   /* (the_csk_collection, then a _ more for each copy: csk_place) */
         char name[sizeof CSK_NAME + 8];
