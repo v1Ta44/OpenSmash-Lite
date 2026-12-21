@@ -13,6 +13,11 @@ typedef struct NetYuzuConfig {
     int connected;
     int active;
     int ready;
+    char address[256];
+    uint16_t port;
+    unsigned members;
+    uint32_t virtual_ip;
+    char state_detail[256];
 } NetYuzuConfig;
 typedef struct NetBackend {
     int (*selected)(void);

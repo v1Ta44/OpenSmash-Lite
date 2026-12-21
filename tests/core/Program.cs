@@ -778,9 +778,22 @@ static class Program
             OnlineSettings.Choose(v, OnlineSettings.Yuzu);
             Check(v["lobby"] == OnlineSettings.Yuzu && !OnlineSettings.Shown("name", OnlineSettings.Yuzu) && !OnlineSettings.Shown("code", OnlineSettings.Yuzu)
                   && !OnlineSettings.Shown("server", OnlineSettings.Yuzu) && !OnlineSettings.Shown("direct", OnlineSettings.Yuzu) && !OnlineSettings.Shown("region", OnlineSettings.Yuzu)
-                  && OnlineSettings.Shown("yuzu_server", OnlineSettings.Yuzu) && OnlineSettings.Shown("yuzu_nickname", OnlineSettings.Yuzu)
+                  && OnlineSettings.Shown("yuzu_server", OnlineSettings.Yuzu) && OnlineSettings.Shown("yuzu_port", OnlineSettings.Yuzu) && OnlineSettings.Shown("yuzu_nickname", OnlineSettings.Yuzu)
                   && OnlineSettings.Shown("yuzu_password", OnlineSettings.Yuzu) && OnlineSettings.Shown("yuzu_profile", OnlineSettings.Yuzu)
-                  && !OnlineSettings.Shown("yuzu_server", "auto"), "online: yuzu rows shown only for yuzu lobby");
+                  && !OnlineSettings.Shown("yuzu_server", "auto") && !OnlineSettings.Shown("yuzu_port", "auto"), "online: yuzu rows shown only for yuzu lobby");
+            Check(YuzuRoomSettings.SplitServer("room.example:24872") == ("room.example", "24872"), "yuzu: SplitServer host:port");
+            Check(YuzuRoomSettings.SplitServer("room.example\uFF1A5000") == ("room.example", "5000"), "yuzu: SplitServer full-width colon");
+            Check(YuzuRoomSettings.CombineServer("room.example", "5000") == "room.example:5000", "yuzu: CombineServer host + port");
+            Check(YuzuRoomSettings.CombineServer("room.example:6000", "") == "room.example:6000", "yuzu: CombineServer preserves embedded port");
+            Check(YuzuRoomSettings.ValidateHostAndPort("room.example", "24872", true) == null
+                  && YuzuRoomSettings.ValidateHostAndPort("room.example", "0", false) != null
+                  && YuzuRoomSettings.ValidateHostAndPort("room.example", "70000", false) != null
+                  && YuzuRoomSettings.ValidateHostAndPort("", "", true) != null
+                  && YuzuRoomSettings.ValidateHostAndPort("", "", false) == null, "yuzu: ValidateHostAndPort");
+            var autoEnv = new YuzuRoomSettings { Server = "room.example:24872", Nickname = "AutoGuest" }.BuildLaunchEnvironment("pw");
+            var deferEnv = new YuzuRoomSettings { Server = "", Nickname = "AutoGuest" }.BuildLaunchEnvironment("");
+            Check(!autoEnv.ContainsKey("SSBU_YUZU_DEFER_CONNECT") && !autoEnv.ContainsKey("SSBU_YUZU_OPEN_PANEL"), "yuzu: configured server auto-connects");
+            Check(deferEnv["SSBU_YUZU_DEFER_CONNECT"] == "1" && deferEnv["SSBU_YUZU_OPEN_PANEL"] == "1", "yuzu: empty server opens in-game panel");
             OnlineSettings.Choose(v, "auto");
             Check(v["lobby"] == "auto" && v["direct"] == "off", "online: switching back from yuzu to official resets direct off");
             Check(OnlineSettings.Missing("private", "", "") == "code" && OnlineSettings.Missing("custom", "", "") == "server" && OnlineSettings.Missing("custom", "", "host") == "server"

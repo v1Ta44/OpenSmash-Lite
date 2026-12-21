@@ -443,6 +443,11 @@ static void get_config(NetYuzuConfig *out) {
     out->connected=local_ip()!=0;
     out->active=Y.desired && !Y.terminal;
     out->ready=Y.lib_ready!=0;
+    snprintf(out->address,sizeof out->address,"%s",Y.address);
+    out->port=Y.port;
+    out->members=Y.nmember;
+    out->virtual_ip=local_ip();
+    snprintf(out->state_detail,sizeof out->state_detail,"%s",Y.detail);
     ReleaseSRWLockShared(&Y.lock);
 }
 static int connect_room(const char *server,const char *nickname,const char *password,const char *profile,char *err,size_t err_cap) {

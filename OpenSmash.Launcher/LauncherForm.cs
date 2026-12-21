@@ -349,7 +349,7 @@ namespace OpenSmash.Launcher
                 new SettingTab { Name = "Display", SettingKeys = new[] { "ui_language", "window", "window_size", "pacing" } },
                 new SettingTab { Name = "Graphics", SettingKeys = new[] { "render_scale", "gpu", "renderer", "overlay", "hide_cursor" } },
                 new SettingTab { Name = "Audio", SettingKeys = new[] { "volume" } },
-                new SettingTab { Name = "Online", SettingKeys = new[] { "name", "lobby", "region", "code", "server", "direct", "yuzu_server", "yuzu_nickname", "yuzu_password", "yuzu_profile", "net_ping", "reports", "setup_reports", "telemetry" } },   // ("direct": This network (LAN) only - the official lobbies are relay only)
+                new SettingTab { Name = "Online", SettingKeys = new[] { "name", "lobby", "region", "code", "server", "direct", "yuzu_server", "yuzu_port", "yuzu_nickname", "yuzu_password", "yuzu_profile", "net_ping", "reports", "setup_reports", "telemetry" } },   // ("direct": This network (LAN) only - the official lobbies are relay only)
                 new SettingTab { Name = "Controllers", SettingKeys = new[] { "keyboard_player", "background", "remap", "pads" } },
                 new SettingTab { Name = "Theme", SettingKeys = new[] { "theme_preset", "theme_accent", "theme_background", "theme_text", "theme_save", "theme_reset" } },   // (as OpenSmash.Avalonia's: LauncherForm.Theme.cs)
                 new SettingTab { Name = "Update", SettingKeys = Array.Empty<string>() },
@@ -377,7 +377,8 @@ namespace OpenSmash.Launcher
                 new Setting { Key = "code", Label = "Lobby code", Text = true },
                 new Setting { Key = "server", Label = "Server", Text = true },
                 new Setting { Key = "direct", Label = "Direct connections", Values = new[] { "on", "off" }, Labels = new[] { "On", "Off" } },
-                new Setting { Key = "yuzu_server", Label = "Room server", Text = true },
+                new Setting { Key = "yuzu_server", Label = "Room address", Text = true },
+                new Setting { Key = "yuzu_port", Label = "Room port", Text = true },
                 new Setting { Key = "yuzu_nickname", Label = "Room nickname", Text = true },
                 new Setting { Key = "yuzu_password", Label = "Room password", Text = true, Secret = true },
                 new Setting { Key = "yuzu_profile", Label = "Compatibility", Values = new[] { "eden", "yuzu" }, Labels = new[] { "Eden / compatible", "Historical yuzu" } },
@@ -2051,7 +2052,9 @@ namespace OpenSmash.Launcher
             OpenSmash.Core.YuzuRoomSettings yuzu;
             try { yuzu = OpenSmash.Core.YuzuRoomSettings.Load(_repo); }
             catch { yuzu = new OpenSmash.Core.YuzuRoomSettings(); }
-            _iniValues["yuzu_server"] = yuzu.Server;
+            var (yuzuHost, yuzuPort) = OpenSmash.Core.YuzuRoomSettings.SplitServer(yuzu.Server);
+            _iniValues["yuzu_server"] = yuzuHost;
+            _iniValues["yuzu_port"] = string.IsNullOrEmpty(yuzuPort) ? OpenSmash.Core.YuzuRoomSettings.DefaultPort.ToString() : yuzuPort;
             _iniValues["yuzu_nickname"] = yuzu.Nickname;
             _iniValues["yuzu_password"] = keptPassword;
             _iniValues["yuzu_profile"] = yuzu.Profile is "eden" or "yuzu" ? yuzu.Profile : "eden";
@@ -2155,7 +2158,7 @@ namespace OpenSmash.Launcher
             // (the Online rows: OpenSmash.Core.OnlineSettings, the same in every launcher. The official servers are relay
             // only: no Direct connections; the official lobby has no code and no server of one's own; the region is the
             // official lobby's - an install that names its own official server has none)
-            if (s.Key is "name" or "direct" or "code" or "server" or "region" or "yuzu_server" or "yuzu_nickname" or "yuzu_password" or "yuzu_profile")
+            if (s.Key is "name" or "direct" or "code" or "server" or "region" or "yuzu_server" or "yuzu_port" or "yuzu_nickname" or "yuzu_password" or "yuzu_profile")
                 return OpenSmash.Core.OnlineSettings.Shown(s.Key, lobby, _regionOverride);
             return true;
         }
@@ -2165,6 +2168,7 @@ namespace OpenSmash.Launcher
             string v = _iniValues.GetValueOrDefault(s.Key, s.Text || s.Slider || s.Values.Length == 0 ? "" : s.Values[0]);
             if (s.Slider) return v;
             if (s.Secret) return string.IsNullOrEmpty(v) ? "optional (not saved)" : new string('\u2022', Math.Min(v.Length, 16));
+            if (s.Key == "yuzu_port") return v == "" ? OpenSmash.Core.YuzuRoomSettings.DefaultPort.ToString() : v;
             if (s.Text) return v == "" ? "type here" : v;
             if (s.Key == "region" && _regionOverride && _regionShown != null) return _regionShown;   // (an install's own official server)
             if (s.Labels != null)
@@ -2190,6 +2194,24 @@ namespace OpenSmash.Launcher
                 return;
             }
             string typed = _editingKey == "yuzu_nickname" ? raw : raw.Trim();
+            if (_editingKey == "yuzu_server" && (typed.Contains(':') || typed.Contains('\uFF1A')))
+            {
+                var (h, p) = OpenSmash.Core.YuzuRoomSettings.SplitServer(typed);
+                if (_iniValues.GetValueOrDefault("yuzu_server", "") != h) _changed.Add("yuzu_server");
+                _iniValues["yuzu_server"] = h;
+                if (p.Length > 0 && _iniValues.GetValueOrDefault("yuzu_port", "") != p)
+                {
+                    _iniValues["yuzu_port"] = p;
+                    _changed.Add("yuzu_port");
+                }
+                _settingEdit.Visible = false;
+                _settingEdit.UseSystemPasswordChar = false;
+                _settingEdit.Multiline = true;
+                _editingKey = null;
+                Invalidate();
+                PersistSettings();
+                return;
+            }
             if (IsArenaKey(_editingKey))
             {
                 string key = _editingKey;
@@ -2216,7 +2238,7 @@ namespace OpenSmash.Launcher
             _editingKey = s.Key;
             _settingEdit.Multiline = !s.Secret;
             _settingEdit.UseSystemPasswordChar = s.Secret;
-            _settingEdit.MaxLength = s.Key switch { "yuzu_nickname" => 20, "yuzu_server" => 255, "yuzu_password" => 128, _ => 64 };
+            _settingEdit.MaxLength = s.Key switch { "yuzu_nickname" => 20, "yuzu_server" => 255, "yuzu_port" => 5, "yuzu_password" => 128, _ => 64 };
             _settingEdit.Text = _iniValues.GetValueOrDefault(s.Key, "");
             _editPlaced = Rectangle.Empty;
             FitSettingEdit(r);
@@ -2261,12 +2283,25 @@ namespace OpenSmash.Launcher
                 if (before == "host" && value == "private" && _iniValues.GetValueOrDefault("code", "") == "")
                 { _iniValues["code"] = IniValue(GameFolder.ConfigFile(_repo, "launcher.ini"), "opensmash", "code") ?? ""; _changed.Add("code"); }
                 _lobbyShown = value;
-                if (_editingKey is "code" or "server" or "name" or "yuzu_server" or "yuzu_nickname" or "yuzu_password" && !SettingVisible(_editingKey))
+                if (_editingKey is "code" or "server" or "name" or "yuzu_server" or "yuzu_port" or "yuzu_nickname" or "yuzu_password" && !SettingVisible(_editingKey))
                 {
                     _settingEdit.Visible = false;
                     _settingEdit.UseSystemPasswordChar = false;
                     _settingEdit.Multiline = true;
                     _editingKey = null;
+                }
+                PersistSettings();
+                return;
+            }
+            if (key == "yuzu_server" && value != null && (value.Contains(':') || value.Contains('\uFF1A')))
+            {
+                var (h, p) = OpenSmash.Core.YuzuRoomSettings.SplitServer(value);
+                _iniValues["yuzu_server"] = h;
+                _changed.Add("yuzu_server");
+                if (p.Length > 0)
+                {
+                    _iniValues["yuzu_port"] = p;
+                    _changed.Add("yuzu_port");
                 }
                 PersistSettings();
                 return;
@@ -2315,7 +2350,7 @@ namespace OpenSmash.Launcher
 
         OpenSmash.Core.YuzuRoomSettings CurrentYuzuSettings() => new()
         {
-            Server = _iniValues.GetValueOrDefault("yuzu_server", "").Trim(),
+            Server = OpenSmash.Core.YuzuRoomSettings.CombineServer(_iniValues.GetValueOrDefault("yuzu_server", ""), _iniValues.GetValueOrDefault("yuzu_port", "")),
             Nickname = _iniValues.GetValueOrDefault("yuzu_nickname", ""),
             Profile = _iniValues.GetValueOrDefault("yuzu_profile", "eden") is { Length: > 0 } p ? p : "eden",
         };
@@ -2343,7 +2378,7 @@ namespace OpenSmash.Launcher
             foreach (string key in new[] { "keyboard_player", "background" })
                 if (_changed.Contains(key)) SetIni(pads, "general", key, _iniValues.GetValueOrDefault(key, SettingDefaults.Of(key)));
             bool serverChanged = _changed.Contains("lobby") || _changed.Contains("code") || _changed.Contains("server");
-            bool yuzuChanged = _changed.Contains("lobby") || _changed.Contains("yuzu_server") || _changed.Contains("yuzu_nickname") || _changed.Contains("yuzu_profile");
+            bool yuzuChanged = _changed.Contains("lobby") || _changed.Contains("yuzu_server") || _changed.Contains("yuzu_port") || _changed.Contains("yuzu_nickname") || _changed.Contains("yuzu_profile");
             if (!yuzuLobby && serverReady && serverChanged)
                 SetFirstLine(GameFolder.ConfigFile(_repo, "online_server.txt"), server);
             if (_changed.Contains("name"))
@@ -2398,6 +2433,7 @@ namespace OpenSmash.Launcher
             CommitEdit();
             ReloadSettingsIfChanged();   // (Play checks and starts with what the files say now, plus what was changed here)
             string lobby = _iniValues.GetValueOrDefault("lobby", OpenSmash.Core.OnlineSettings.Official);
+            if (_yuzuLaunch != null) return true;
             if (_privatePlay == null && OpenSmash.Core.OnlineSettings.IsYuzu(lobby))
             {
                 if (!OpenSmash.Core.YuzuRoomSettings.Supported)
@@ -2406,6 +2442,11 @@ namespace OpenSmash.Launcher
                     return false;
                 }
                 string pwd = _iniValues.GetValueOrDefault("yuzu_password", "");
+                if (OpenSmash.Core.YuzuRoomSettings.ValidateHostAndPort(_iniValues.GetValueOrDefault("yuzu_server", ""), _iniValues.GetValueOrDefault("yuzu_port", ""), requireServer: false) is string addrError)
+                {
+                    UiLocale.Message(addrError, "OpenSmash");
+                    return false;
+                }
                 if (CurrentYuzuSettings().Validate(pwd, requireServer: false) is string yuzuError)
                 {
                     UiLocale.Message(yuzuError, "OpenSmash");
@@ -3242,7 +3283,7 @@ namespace OpenSmash.Launcher
         {
             string lobby = _iniValues.GetValueOrDefault("lobby", OpenSmash.Core.OnlineSettings.Official);
             if (key == "name") return lobby != OpenSmash.Core.OnlineSettings.Yuzu;
-            if (key is "code" or "server" or "direct" or "region" or "yuzu_server" or "yuzu_nickname" or "yuzu_password" or "yuzu_profile")
+            if (key is "code" or "server" or "direct" or "region" or "yuzu_server" or "yuzu_port" or "yuzu_nickname" or "yuzu_password" or "yuzu_profile")
                 return OpenSmash.Core.OnlineSettings.Shown(key, lobby, _regionOverride);
             return true;
         }
@@ -4665,7 +4706,7 @@ namespace OpenSmash.Launcher
                 shown = _gameProcess != null;
             }
 
-            bool yuzuMode = _privatePlay == null && OpenSmash.Core.OnlineSettings.IsYuzu(_iniValues.GetValueOrDefault("lobby", OpenSmash.Core.OnlineSettings.Official));
+            bool yuzuMode = _yuzuLaunch != null || (_privatePlay == null && OpenSmash.Core.OnlineSettings.IsYuzu(_iniValues.GetValueOrDefault("lobby", OpenSmash.Core.OnlineSettings.Official)));
             if (_gameProcess != null && _gameProcess.HasExited)
             {
                 string log = Path.Combine(_buildDir, "play.log");
@@ -4770,7 +4811,7 @@ namespace OpenSmash.Launcher
                     return;
                 }
                 SetLoad("STARTING THE GAME", -1);
-                bool yuzuMode = _privatePlay == null && OpenSmash.Core.OnlineSettings.IsYuzu(_iniValues.GetValueOrDefault("lobby", OpenSmash.Core.OnlineSettings.Official));
+                bool yuzuMode = _yuzuLaunch != null || (_privatePlay == null && OpenSmash.Core.OnlineSettings.IsYuzu(_iniValues.GetValueOrDefault("lobby", OpenSmash.Core.OnlineSettings.Official)));
                 if (yuzuMode)
                 {
                     _playPrepCancel = new CancellationTokenSource();
@@ -4799,7 +4840,9 @@ namespace OpenSmash.Launcher
                                 return;
                             }
                         }
-                        var yuzuEnv = CurrentYuzuSettings().BuildGameEnvironment(_iniValues.GetValueOrDefault("yuzu_password", ""), deferConnect: true, openPanel: true);
+                        var yuzuEnv = _yuzuLaunch != null
+                            ? _yuzuLaunch.Settings.BuildGameEnvironment(_yuzuLaunch.Password, deferConnect: _yuzuLaunch.DeferConnect, openPanel: _yuzuLaunch.DeferConnect)
+                            : CurrentYuzuSettings().BuildLaunchEnvironment(_iniValues.GetValueOrDefault("yuzu_password", ""));
                         _iniValues["yuzu_password"] = "";
                         SetLoad("STARTING THE GAME", 0.45f);
                         _gameProcess = GameFolder.StartGame(_repo, null, yuzuEnv);

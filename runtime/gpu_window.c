@@ -43,6 +43,8 @@ static int menu_keys(UINT msg, WPARAM w, LPARAM l) {
                 for (int i = 0; src[i] && i < 256; i++) {
                     wchar_t ch = src[i];
                     if (ch == L'\r' || ch == L'\n') break;
+                    if (ch == 0xFF1A) ch = L':';
+                    else if (ch == 0x3000) ch = L' ';
                     if (ch >= 32 && ch < 127) menu_char((unsigned)ch);
                 }
                 GlobalUnlock(h);

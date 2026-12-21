@@ -50,9 +50,9 @@ class YuzuMenuTests(unittest.TestCase):
 
         is_open, page, _, _ = menu.page()
         self.assertEqual((is_open, page), (1, 2))  # automatically opened onto Online tab
-        self.assertIn('not connected', menu.row('Now')['value'])
+        self.assertIn('Not connected', menu.row('Now')['value'])
         self.assertEqual(menu.labels(),
-                         ['Now', 'Room server', 'Room nickname', 'Room password', 'Compatibility', 'Connect', 'Connection', 'Room protocol'])
+                         ['Now', 'Room address', 'Room port', 'Room nickname', 'Room password', 'Compatibility', 'Connect'])
 
         # Lobby tab offers shortcut to Connection panel.
         menu.type('5')
@@ -61,9 +61,15 @@ class YuzuMenuTests(unittest.TestCase):
         menu.key('ENTER')
         self.assertEqual(menu.page()[1], 2)
 
-        # Configure room 1 in-game (verify password modal masks characters) and connect.
-        self._edit_text_row(menu, 'Room server', f'127.0.0.1:{room1.port}')
+        # Configure room 1 in-game via separate address + port fields and verify password masking.
+        self._edit_text_row(menu, 'Room address', '127.0.0.1')
         menu.key('ENTER')
+        self._edit_text_row(menu, 'Room port', 'abc99999')  # letters ignored, 99999 rejected
+        menu.key('ENTER')
+        self.assertEqual(menu.row('Room port')['value'], '24872')
+        self._edit_text_row(menu, 'Room port', str(room1.port))
+        menu.key('ENTER')
+        self.assertEqual(menu.row('Room port')['value'], str(room1.port))
         self._edit_text_row(menu, 'Room nickname', 'PanelOne')
         menu.key('ENTER')
 
@@ -79,16 +85,18 @@ class YuzuMenuTests(unittest.TestCase):
 
         menu.go_to('Connect')
         menu.key('ENTER')
-        menu.value_until('Now', lambda v: f'127.0.0.1:{room1.port}' in v and '2 members' in v, wait=6.0)
+        menu.value_until('Now', lambda v: f'127.0.0.1:{room1.port}' in v and '2 players' in v, wait=6.0)
         self.assertIn('Disconnect', menu.labels())
         self.assertIn('Switch / Reconnect', menu.labels())
 
         cfg1 = json.loads((menu.dir / 'config/yuzu_client.json').read_text(encoding='utf-8'))
         self.assertEqual(cfg1, {'server': f'127.0.0.1:{room1.port}', 'nickname': 'PanelOne', 'proxy_profile': 'eden'})
 
-        # Switch live in-game to room 2 with new nickname, password, and compatibility profile.
-        self._edit_text_row(menu, 'Room server', f'127.0.0.1:{room2.port}')
+        # Switch live in-game to room 2 by pasting host:port into Room address (auto-splits port).
+        self._edit_text_row(menu, 'Room address', f'127.0.0.1:{room2.port}')
         menu.key('ENTER')
+        self.assertEqual(menu.row('Room address')['value'], '127.0.0.1')
+        self.assertEqual(menu.row('Room port')['value'], str(room2.port))
         self._edit_text_row(menu, 'Room nickname', 'PanelTwo')
         menu.key('ENTER')
         self._edit_text_row(menu, 'Room password', 'pw2')
@@ -98,7 +106,7 @@ class YuzuMenuTests(unittest.TestCase):
         self.assertEqual(menu.row('Compatibility')['value'], 'Historical yuzu')
         menu.go_to('Switch / Reconnect')
         menu.key('ENTER')
-        menu.value_until('Now', lambda v: f'127.0.0.1:{room2.port}' in v and 'PanelTwo' in v, wait=6.0)
+        menu.value_until('Now', lambda v: f'127.0.0.1:{room2.port}' in v and '2 players' in v, wait=6.0)
 
         cfg2 = json.loads((menu.dir / 'config/yuzu_client.json').read_text(encoding='utf-8'))
         self.assertEqual(cfg2, {'server': f'127.0.0.1:{room2.port}', 'nickname': 'PanelTwo', 'proxy_profile': 'yuzu'})
@@ -106,7 +114,7 @@ class YuzuMenuTests(unittest.TestCase):
         # Disconnect cleanly in-game.
         menu.go_to('Disconnect')
         menu.key('ENTER')
-        menu.value_until('Now', lambda v: 'not connected' in v, wait=5.0)
+        menu.value_until('Now', lambda v: 'Not connected' in v, wait=5.0)
         self.assertNotIn('Disconnect', menu.labels())
 
         # Native files stayed untouched throughout.

@@ -20,11 +20,59 @@ namespace OpenSmash.Core
         [JsonPropertyName("nickname")] public string Nickname { get; set; } = "OpenSmash";
         [JsonPropertyName("proxy_profile")] public string Profile { get; set; } = "eden";
 
+        public const int DefaultPort = 24872;
         public static bool Supported => OperatingSystem.IsWindows();
+        public bool ShouldAutoConnect => !string.IsNullOrWhiteSpace(Server);
         public static string ConfigPath(string repo) => Path.Combine(repo, "config", "yuzu_client.json");
         public static string LibDir(string repo) => Path.Combine(repo, "build", "yuzu");
         public static bool HasClientLibraries(string repo) =>
             File.Exists(Path.Combine(LibDir(repo), "enet.dll")) && File.Exists(Path.Combine(LibDir(repo), "libzstd.dll"));
+
+        public static (string Host, string Port) SplitServer(string server)
+        {
+            string trimmed = (server ?? "").Trim().Replace('\uFF1A', ':');
+            if (trimmed.Length == 0) return ("", "");
+            int colon = trimmed.LastIndexOf(':');
+            if (colon >= 0) return (trimmed[..colon].Trim(), trimmed[(colon + 1)..].Trim());
+            return (trimmed, "");
+        }
+
+        public static string CombineServer(string host, string port)
+        {
+            string h = (host ?? "").Trim().Replace('\uFF1A', ':');
+            string p = (port ?? "").Trim();
+            if (h.Length == 0) return "";
+            int colon = h.LastIndexOf(':');
+            if (colon >= 0)
+            {
+                string embeddedPort = h[(colon + 1)..].Trim();
+                h = h[..colon].Trim();
+                if (h.Length == 0) return "";
+                string effPort = p.Length > 0 ? p : embeddedPort;
+                return effPort.Length > 0 ? $"{h}:{effPort}" : h;
+            }
+            return p.Length > 0 ? $"{h}:{p}" : h;
+        }
+
+        public static string ValidateHostAndPort(string host, string port, bool requireServer)
+        {
+            string h = (host ?? "").Trim().Replace('\uFF1A', ':');
+            string p = (port ?? "").Trim();
+            if (h.Length == 0)
+            {
+                if (requireServer) return "Enter a server address (hostname or IPv4).";
+                if (p.Length > 0 && (!int.TryParse(p, out int emptyPort) || emptyPort < 1 || emptyPort > 65535))
+                    return "The server port must be between 1 and 65535.";
+                return null;
+            }
+            string combined = CombineServer(h, p);
+            var (ch, cp) = SplitServer(combined);
+            if (ch.Length == 0 || combined.Length >= 256 || !Regex.IsMatch(ch, @"\A[a-zA-Z0-9._-]+\z"))
+                return "Enter a server hostname or IPv4 address.";
+            if (cp.Length > 0 && (!int.TryParse(cp, out int parsed) || parsed < 1 || parsed > 65535 || !Regex.IsMatch(cp, @"\A[0-9]{1,5}\z")))
+                return "The server port must be between 1 and 65535.";
+            return null;
+        }
 
         public static readonly string[] ClearedGameVariables =
         {
@@ -91,6 +139,12 @@ namespace OpenSmash.Core
                 File.Move(temp, path, true);
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+
+        public Dictionary<string, string> BuildLaunchEnvironment(string password = "", bool? deferConnect = null)
+        {
+            bool defer = deferConnect ?? !ShouldAutoConnect;
+            return BuildGameEnvironment(password, deferConnect: defer, openPanel: defer);
         }
 
         public Dictionary<string, string> BuildGameEnvironment(string password = "", bool deferConnect = false, bool openPanel = false)

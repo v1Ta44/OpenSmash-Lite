@@ -12,8 +12,10 @@ namespace OpenSmash.Launcher
     // play, all from here) across the page.
     public partial class LauncherForm
     {
-        /// <summary>the play choices, including direct host/join</summary>
-        static string[] PlayChoices => new[] { "play:vanilla", "play:mods", "play:hostjoin" };
+        /// <summary>the play choices, including direct host/join and Yuzu room</summary>
+        static string[] PlayChoices => OpenSmash.Core.YuzuRoomSettings.Supported
+            ? new[] { "play:vanilla", "play:mods", "play:hostjoin", "play:yuzu" }
+            : new[] { "play:vanilla", "play:mods", "play:hostjoin" };
 
         static int PlayColumns => 2;
 
@@ -40,6 +42,7 @@ namespace OpenSmash.Launcher
                     if (!Busy) { SetLaunchMode(id == "play:vanilla" ? "vanilla" : "mods"); StartPlay(); }
                     return true;
                 case "play:hostjoin": StartHostJoin(); return true;
+                case "play:yuzu": StartYuzuRoom(); return true;
             }
             return false;
         }
@@ -47,7 +50,7 @@ namespace OpenSmash.Launcher
         // Remembered in build\launch_mode.txt.
         void SetLaunchMode(string mode)
         {
-            if (_privatePlay != null) return;   // (Host / Join starts with the mods, and the choice stays)
+            if (_privatePlay != null || _yuzuLaunch != null) return;   // (Host / Join or Yuzu quick card starts with its chosen mode, and the saved choice stays)
             _launchMode = mode;
             try
             {
@@ -86,7 +89,8 @@ namespace OpenSmash.Launcher
                 {
                     "play:vanilla" => ("VANILLA", "PLAY VANILLA", "The game as it is: your mods stay off."),
                     "play:mods" => ("MODS", "PLAY MODDED", "The game with your enabled mods."),
-                    _ => ("FRIENDS", "HOST / JOIN", "A private room by code, with your mods."),
+                    "play:hostjoin" => ("FRIENDS", "HOST / JOIN", "A private room by code, with your mods."),
+                    _ => ("YUZU", "YUZU ROOM", "Connect to a yuzu / Eden room server by address and port."),
                 };
                 bool live = !Busy;
                 PaintCard(g, live ? id : "", x + (i % cols) * (cw + gap), y + 16 * s + (i / cols) * (ch + gap), cw, ch, i, selected,

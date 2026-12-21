@@ -46,7 +46,7 @@ namespace OpenSmash.Launcher
                     if (yuzu.Validate("", requireServer: false) == null && OpenSmash.Core.YuzuRoomSettings.HasClientLibraries(built)
                         && OpenSmash.Core.YuzuRoomSettings.CheckGameExecutableAsync(exe).GetAwaiter().GetResult() == null)
                     {
-                        using var yuzuGame = GameFolder.StartGame(built, null, yuzu.BuildGameEnvironment("", deferConnect: true, openPanel: true));
+                        using var yuzuGame = GameFolder.StartGame(built, null, yuzu.BuildLaunchEnvironment(""));
                         yuzuGame?.WaitForExit();
                         return;
                     }

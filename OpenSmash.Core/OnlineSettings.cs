@@ -44,7 +44,7 @@ namespace OpenSmash.Core
             "server" => lobby == "custom",
             "direct" => OwnRoom(lobby),
             "region" => OfficialServer(lobby) && !regionOverride,
-            "yuzu_server" or "yuzu_nickname" or "yuzu_password" or "yuzu_profile" => lobby == Yuzu,
+            "yuzu_server" or "yuzu_port" or "yuzu_nickname" or "yuzu_password" or "yuzu_profile" => lobby == Yuzu,
             _ => true,
         };
 

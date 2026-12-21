@@ -96,9 +96,11 @@ static class Tests
             Check(!File.ReadAllText(YuzuRoomSettings.ConfigPath(repo)).Contains("masked-pass"), "password never written to yuzu_client.json");
 
             write.Invoke(launcher, new object[] { "yuzu_server", "new.example:5000" });
+            Check(values["yuzu_server"] == "new.example" && values["yuzu_port"] == "5000", "WinForms splits pasted host:port into separate address and port fields");
+            write.Invoke(launcher, new object[] { "yuzu_port", "5001" });
             write.Invoke(launcher, new object[] { "yuzu_nickname", "WinFormsGuest" });
             write.Invoke(launcher, new object[] { "yuzu_profile", "yuzu" });
-            Check(YuzuRoomSettings.Load(repo).Server == "new.example:5000" && YuzuRoomSettings.Load(repo).Profile == "yuzu", "WinForms settings persisted");
+            Check(YuzuRoomSettings.Load(repo).Server == "new.example:5001" && YuzuRoomSettings.Load(repo).Profile == "yuzu", "WinForms settings persisted with combined port");
             write.Invoke(launcher, new object[] { "yuzu_server", "" });
             var saveSettings = type.GetMethod("SaveGameSettings", flags)!;
             Check((bool)saveSettings.Invoke(launcher, null)!, "WinForms allows empty server at Play for in-game connection panel");
@@ -109,6 +111,23 @@ static class Tests
             privatePlay.SetValue(launcher, PrivatePlay.Environment(true, ""));
             Check((bool)saveSettings.Invoke(launcher, null)!, "Host / Join ignores invalid saved Yuzu settings");
             privatePlay.SetValue(launcher, null);
+
+            var playChoicesProp = type.GetProperty("PlayChoices", BindingFlags.Static | BindingFlags.NonPublic)!;
+            var playChoices = (string[])playChoicesProp.GetValue(null)!;
+            Check(playChoices.Contains("play:yuzu"), "Play page includes Yuzu quick card");
+
+            using (var yuzuDialog = new YuzuRoomForm(new YuzuRoomSettings { Server = "play.example:30000", Nickname = "QuickGuest", Profile = "yuzu" }, withMods: true, scale: 1f))
+            {
+                var hostBox = (TextBox)yuzuDialog.Controls.Find("yuzu-host", true).Single();
+                var portBox = (TextBox)yuzuDialog.Controls.Find("yuzu-port", true).Single();
+                var nickBox = (TextBox)yuzuDialog.Controls.Find("yuzu-nickname", true).Single();
+                var profileBox = (ComboBox)yuzuDialog.Controls.Find("yuzu-profile", true).Single();
+                Check(hostBox.Text == "play.example" && portBox.Text == "30000" && nickBox.Text == "QuickGuest" && profileBox.SelectedIndex == 1,
+                      "YuzuRoomForm populates split address, port, nickname, and profile");
+                hostBox.Text = "pasted.example\uFF1A24888";
+                Check(hostBox.Text == "pasted.example" && portBox.Text == "24888",
+                      "YuzuRoomForm auto-splits full-width host:port input");
+            }
 
             launcher.Close();
             Console.WriteLine($"{count} checks passed");

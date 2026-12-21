@@ -235,7 +235,7 @@ enum {
     R_UI_LANGUAGE, R_LANGUAGE, R_VOLUME, R_UW_ONLINE, R_OPEN_LOGS, R_RESTART, R_QUIT, R_REMAP_BACK, R_MODS_STATE, R_MOD_CODE, R_MODS_OFF, R_LAN_ROOMS,
     R_KEYS, R_KEYS_BACK, R_KEYS_RESET, R_RENDERER, R_ROOMS_PREV, R_ROOMS_NEXT, R_ROOMS_GAME_PAGE, R_RUNAHEAD, R_NET_ROLLBACK, R_NET_DELAY, R_NET_REGION,
     R_FRAMERATE, R_MOTION,
-    R_YUZU_SERVER, R_YUZU_NICKNAME, R_YUZU_PASSWORD, R_YUZU_PROFILE, R_YUZU_CONNECT, R_YUZU_DISCONNECT, R_YUZU_OPEN_PANEL,
+    R_YUZU_SERVER, R_YUZU_PORT, R_YUZU_NICKNAME, R_YUZU_PASSWORD, R_YUZU_PROFILE, R_YUZU_CONNECT, R_YUZU_DISCONNECT, R_YUZU_OPEN_PANEL,
     R_PADSEL_FIRST = 300, /* + the controller's place (PAD_SLOTS at most): opens its settings */
     R_REMAP_FIRST = 100,  /* + console button */
     R_MOD_FIRST = 200,    /* + the mod's place in mods.json (MENU_MODS at most) */
@@ -330,7 +330,7 @@ static int osk_max = 32, osk_min, osk_scripted; /* (osk_scripted: SSBU_MENU_OSK'
 static struct { int mode; char custom[128], code[40], name[40], host_room[40]; int direct, protocol, rollback; } net;
 static struct {
     int loaded, password_edited;
-    char server[256], nickname[33], password[129], profile[16];
+    char host[256], port[16], nickname[33], password[129], profile[16];
 } yuzu_ui;
 enum { NET_PUBLIC, NET_PRIVATE, NET_CUSTOM, NET_OFFLINE, NET_LAN, NET_HOST, NET_MODE_COUNT };
 /* (the first choice is the official lobby: relay only, one server a region - net_region.c. OpenSmash 0.5.0: Epic Online
@@ -873,13 +873,188 @@ static void room_rows(void)
 /* The yuzu-compatible client (net_yuzu.c, SSBU_NET_BACKEND=yuzu): its backend is net_backend_candidate. */
 static int yuzu_client(void) { return net_backend && net_backend == net_backend_candidate; }
 
+static int yuzu_port_valid(const char *s, unsigned *out)
+{
+    if (!s || !*s)
+        return 0;
+    size_t len = strlen(s);
+    if (len > 5)
+        return 0;
+    unsigned v = 0;
+    for (size_t i = 0; i < len; i++)
+    {
+        if (s[i] < '0' || s[i] > '9')
+            return 0;
+        v = v * 10u + (unsigned)(s[i] - '0');
+    }
+    if (v < 1u || v > 65535u)
+        return 0;
+    if (out)
+        *out = v;
+    return 1;
+}
+
+static void yuzu_split_server(const char *raw, char host[256], char port[16])
+{
+    char tmp[256] = "";
+    const char *p = raw ? raw : "";
+    while (*p == ' ' || *p == '\t')
+        p++;
+    size_t n = strlen(p);
+    while (n && (p[n - 1] == ' ' || p[n - 1] == '\t'))
+        n--;
+    if (n >= sizeof tmp)
+        n = sizeof tmp - 1;
+    memcpy(tmp, p, n);
+    tmp[n] = 0;
+    char *colon = strrchr(tmp, ':');
+    if (colon)
+    {
+        char *ps = colon + 1;
+        while (*ps == ' ' || *ps == '\t')
+            ps++;
+        *colon = 0;
+        size_t hn = strlen(tmp);
+        while (hn && (tmp[hn - 1] == ' ' || tmp[hn - 1] == '\t'))
+            tmp[--hn] = 0;
+        snprintf(host, 256, "%s", tmp);
+        snprintf(port, 16, "%s", *ps ? ps : "24872");
+    }
+    else
+    {
+        snprintf(host, 256, "%s", tmp);
+        snprintf(port, 16, "%s", "24872");
+    }
+}
+
+static void yuzu_compose_server(char out[256], size_t cap)
+{
+    if (!yuzu_ui.host[0])
+    {
+        out[0] = 0;
+        return;
+    }
+    const char *port = yuzu_ui.port[0] ? yuzu_ui.port : "24872";
+    snprintf(out, cap, "%s:%s", yuzu_ui.host, port);
+}
+
+static void yuzu_format_now(const NetYuzuConfig *cfg, char *val, size_t val_cap, char *help, size_t help_cap, int *warn)
+{
+    *warn = 0;
+    if (cfg->connected && cfg->address[0])
+    {
+        snprintf(val, val_cap, ui_text("Connected: %s:%u (%u players)"), cfg->address, (unsigned)cfg->port, cfg->members);
+        uint32_t ip = cfg->virtual_ip;
+        snprintf(help, help_cap, ui_text("Connected! Go to Local Wireless > Create a Room or Rooms List. (%s, %u.%u.%u.%u)"),
+                 cfg->nickname[0] ? cfg->nickname : "OpenSmash",
+                 ip >> 24, (ip >> 16) & 255u, (ip >> 8) & 255u, ip & 255u);
+        return;
+    }
+    const char *d = cfg->state_detail;
+    if (!strcmp(d, "connecting"))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Connecting..."));
+        snprintf(help, help_cap, "%s", ui_text("Connecting to the room server. Please wait."));
+        return;
+    }
+    if (!strcmp(d, "waiting for room admission"))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Waiting for room approval..."));
+        snprintf(help, help_cap, "%s", ui_text("Connected to the server. Checking nickname and password."));
+        return;
+    }
+    if (!strcmp(d, "connection lost; retrying"))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Connection lost, retrying..."));
+        snprintf(help, help_cap, "%s", ui_text("Trying to reconnect to the room server."));
+        return;
+    }
+    if (!strcmp(d, "room handshake timed out; retrying"))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Connection timed out, retrying..."));
+        snprintf(help, help_cap, "%s", ui_text("No reply from the room server yet. Check the address and port."));
+        return;
+    }
+    if (!strcmp(d, "could not resolve server address"))
+    {
+        *warn = 1;
+        snprintf(val, val_cap, "%s", ui_text("Could not resolve server address"));
+        snprintf(help, help_cap, "%s", ui_text("Check that the room address is typed correctly."));
+        return;
+    }
+    if (!d[0] || !strcmp(d, "not connected"))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Not connected"));
+        snprintf(help, help_cap, "%s", ui_text("Enter the room address and port below, then select Connect."));
+        return;
+    }
+    if (!strcmp(d, "starting"))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Starting client..."));
+        snprintf(help, help_cap, "%s", ui_text("Preparing the room client."));
+        return;
+    }
+    if (cfg->active)
+    {
+        snprintf(val, val_cap, "%s", ui_text(d));
+        snprintf(help, help_cap, "%s", ui_text("Connecting to the room server. Please wait."));
+        return;
+    }
+    *warn = 1;
+    if (!strncmp(d, "wrong room password", 19))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Wrong room password"));
+        snprintf(help, help_cap, "%s", ui_text("Re-enter the room password below, then select Connect."));
+    }
+    else if (!strncmp(d, "nickname is invalid or already in use", 37))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Nickname invalid or already in use"));
+        snprintf(help, help_cap, "%s", ui_text("Choose another room nickname (4-20 ASCII characters), then select Connect."));
+    }
+    else if (!strncmp(d, "room is full", 12))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Room is full"));
+        snprintf(help, help_cap, "%s", ui_text("Wait for a slot to open or connect to another room."));
+    }
+    else if (!strncmp(d, "room closed", 11))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Room closed"));
+        snprintf(help, help_cap, "%s", ui_text("The room server is no longer accepting players."));
+    }
+    else if (!strncmp(d, "removed by room host", 20))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Removed by room host"));
+        snprintf(help, help_cap, "%s", ui_text("Ask the room host before trying to rejoin."));
+    }
+    else if (!strncmp(d, "banned from room", 16))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Banned from room"));
+        snprintf(help, help_cap, "%s", ui_text("You cannot rejoin this room."));
+    }
+    else if (!strncmp(d, "virtual IP is in use", 20))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Virtual IP is already in use"));
+        snprintf(help, help_cap, "%s", ui_text("Wait a moment and select Connect again."));
+    }
+    else if (!strncmp(d, "room protocol version differs", 29))
+    {
+        snprintf(val, val_cap, "%s", ui_text("Room protocol version differs"));
+        snprintf(help, help_cap, "%s", ui_text("This client expects a yuzu room protocol version 1 server."));
+    }
+    else
+    {
+        snprintf(val, val_cap, "%s", ui_text(d));
+        snprintf(help, help_cap, "%s", ui_text("Check the room settings below and try connecting again."));
+    }
+}
+
 static void yuzu_ui_sync(void)
 {
     if (yuzu_ui.loaded || !net_backend || !net_backend->get_config)
         return;
     NetYuzuConfig cfg = {0};
     net_backend->get_config(&cfg);
-    snprintf(yuzu_ui.server, sizeof yuzu_ui.server, "%s", cfg.server);
+    yuzu_split_server(cfg.server, yuzu_ui.host, yuzu_ui.port);
     snprintf(yuzu_ui.nickname, sizeof yuzu_ui.nickname, "%s", cfg.nickname[0] ? cfg.nickname : "OpenSmash");
     snprintf(yuzu_ui.profile, sizeof yuzu_ui.profile, "%s", !strcmp(cfg.profile, "yuzu") ? "yuzu" : "eden");
     yuzu_ui.password[0] = 0;
@@ -1444,9 +1619,18 @@ static void build(void)
                 net_backend->get_config(&cfg);
                 int has_pwd = yuzu_ui.password_edited ? yuzu_ui.password[0] != 0 : cfg.has_password;
                 int active = cfg.connected || cfg.active;
-                r = add(R_YUZU_SERVER, K_TEXT, W_NOW, "Room server",
-                        "Room server address (host:port). Type or press Ctrl+V to paste, then select Connect.");
-                snprintf(r->value, sizeof r->value, "%s", yuzu_ui.server[0] ? yuzu_ui.server : "(not set)");
+                char now_help[512] = "";
+                int now_warn = 0;
+                yuzu_format_now(&cfg, r->value, sizeof r->value, now_help, sizeof now_help, &now_warn);
+                r->warn = now_warn;
+                help_set(r, "%s", now_help);
+
+                r = add(R_YUZU_SERVER, K_TEXT, W_NOW, "Room address",
+                        "Room server hostname or IPv4 address. Pasting host:port fills both fields automatically.");
+                snprintf(r->value, sizeof r->value, "%s", yuzu_ui.host[0] ? yuzu_ui.host : "(not set)");
+                r = add(R_YUZU_PORT, K_TEXT, W_NOW, "Room port",
+                        "Room server port (1-65535, default 24872).");
+                snprintf(r->value, sizeof r->value, "%s", yuzu_ui.port[0] ? yuzu_ui.port : "24872");
                 r = add(R_YUZU_NICKNAME, K_TEXT, W_NOW, "Room nickname",
                         "4-20 ASCII letters, digits, spaces, dots, underscores or hyphens.");
                 snprintf(r->value, sizeof r->value, "%s", yuzu_ui.nickname[0] ? yuzu_ui.nickname : "OpenSmash");
@@ -1456,18 +1640,16 @@ static void build(void)
                 r = add(R_YUZU_PROFILE, K_CHOICE, W_NOW, "Compatibility",
                         "Packet compatibility format for the room server.");
                 snprintf(r->value, sizeof r->value, "%s", !strcmp(yuzu_ui.profile, "yuzu") ? "Historical yuzu" : "Eden / compatible");
+                char composed[256];
+                yuzu_compose_server(composed, sizeof composed);
                 r = add(R_YUZU_CONNECT, K_ACTION, W_NOW, active ? "Switch / Reconnect" : "Connect",
                         "Connect to the room server above, or switch to a new server without restarting the game.");
-                snprintf(r->value, sizeof r->value, "%s", yuzu_ui.server[0] ? yuzu_ui.server : "(enter server first)");
+                snprintf(r->value, sizeof r->value, "%s", composed[0] ? composed : "(enter address first)");
                 if (active && net_backend->disconnect)
                 {
                     add(R_YUZU_DISCONNECT, K_ACTION, W_NOW, "Disconnect",
                         "Disconnect from the current room server without closing the game.");
                 }
-                r = add(R_NET_MODE, K_INFO, W_NONE, "Connection", "Play in Local Wireless > Create a Room or Rooms List.");
-                snprintf(r->value, sizeof r->value, "%s", ui_text("yuzu compatible (client)"));
-                r = add(R_NET_PROTOCOL, K_INFO, W_NONE, "Room protocol", "Game traffic uses the room server. OpenSmash P2P, matchmaking and rollback are unavailable.");
-                snprintf(r->value, sizeof r->value, "%s", ui_text("yuzu version 1"));
                 break;
             }
             r = add(R_NET_MODE, K_INFO, W_NONE, "Connection", "Change the room server and nickname in the launcher: Settings > Yuzu room.");
@@ -1746,10 +1928,12 @@ static int cycle(int v, int n, int dir) { return ((v + dir) % n + n) % n; }
 static void start_edit(int id)
 {
     editing = id;
-    grid_r = grid_c = 0;
+    grid_r = id == R_YUZU_PORT ? 4 : 0;
+    grid_c = 0;
     const char *v = id == R_NET_CODE       ? (net.mode == NET_HOST ? net.host_room : net.code)
                     : id == R_NET_SERVER   ? net.custom
-                    : id == R_YUZU_SERVER  ? yuzu_ui.server
+                    : id == R_YUZU_SERVER  ? yuzu_ui.host
+                    : id == R_YUZU_PORT    ? (yuzu_ui.port[0] ? yuzu_ui.port : "24872")
                     : id == R_YUZU_NICKNAME ? yuzu_ui.nickname
                     : id == R_YUZU_PASSWORD ? (yuzu_ui.password_edited ? yuzu_ui.password : "")
                                             : net.name;
@@ -1792,9 +1976,37 @@ static void finish_edit(void)
     size_t n = strlen(s);
     while (n && s[n - 1] == ' ')
         s[--n] = 0;
+    if (editing == R_YUZU_PORT)
+    {
+        if (!*s)
+            snprintf(yuzu_ui.port, sizeof yuzu_ui.port, "24872");
+        else if (!yuzu_port_valid(s, NULL))
+        {
+            menu_toast("Port must be between 1 and 65535");
+            return;
+        }
+        else
+            snprintf(yuzu_ui.port, sizeof yuzu_ui.port, "%s", s);
+        editing = 0;
+        return;
+    }
     if (editing == R_YUZU_SERVER)
     {
-        snprintf(yuzu_ui.server, sizeof yuzu_ui.server, "%s", s);
+        char *colon = strrchr(s, ':');
+        if (colon)
+        {
+            char h[256] = "", p[16] = "";
+            yuzu_split_server(s, h, p);
+            if (!yuzu_port_valid(p, NULL))
+            {
+                menu_toast("Port must be between 1 and 65535");
+                return;
+            }
+            snprintf(yuzu_ui.host, sizeof yuzu_ui.host, "%s", h);
+            snprintf(yuzu_ui.port, sizeof yuzu_ui.port, "%s", p);
+        }
+        else
+            snprintf(yuzu_ui.host, sizeof yuzu_ui.host, "%s", s);
         editing = 0;
         return;
     }
@@ -2498,12 +2710,24 @@ static void action(const Row *row)
     case R_YUZU_CONNECT:
         if (net_backend && net_backend->connect)
         {
+            if (!yuzu_ui.host[0])
+            {
+                menu_toast("Enter a room address first");
+                break;
+            }
+            if (yuzu_ui.port[0] && !yuzu_port_valid(yuzu_ui.port, NULL))
+            {
+                menu_toast("Port must be between 1 and 65535");
+                break;
+            }
+            char server[256];
+            yuzu_compose_server(server, sizeof server);
             NetYuzuConfig cfg = {0};
             if (net_backend->get_config)
                 net_backend->get_config(&cfg);
             int was_active = cfg.connected || cfg.active;
             char err[256] = "";
-            if (net_backend->connect(yuzu_ui.server, yuzu_ui.nickname, yuzu_ui.password_edited ? yuzu_ui.password : NULL, yuzu_ui.profile, err, sizeof err))
+            if (net_backend->connect(server, yuzu_ui.nickname, yuzu_ui.password_edited ? yuzu_ui.password : NULL, yuzu_ui.profile, err, sizeof err))
             {
                 memset(yuzu_ui.password, 0, sizeof yuzu_ui.password);
                 yuzu_ui.password_edited = 0;
@@ -2638,6 +2862,7 @@ static void edit_event(int ev, unsigned ch)
     size_t max = editing == R_NET_NAME        ? 32
                  : editing == R_NET_SERVER    ? 60
                  : editing == R_YUZU_SERVER   ? 255
+                 : editing == R_YUZU_PORT     ? 5
                  : editing == R_YUZU_NICKNAME ? 20
                  : editing == R_YUZU_PASSWORD ? 128
                  : editing == R_OSK           ? (size_t)osk_max
@@ -2645,6 +2870,8 @@ static void edit_event(int ev, unsigned ch)
     switch (ev)
     {
     case EV_CHAR:
+        if (editing == R_YUZU_PORT && (ch < '0' || ch > '9'))
+            break;
         if (n < max)
         {
             edit_buf[n] = (char)ch;
@@ -3135,7 +3362,7 @@ int menu_frame(int *overlay, int f3)
             page = P_ONLINE;
             yuzu_ui_sync();
             build();
-            int target_id = yuzu_ui.server[0] ? R_YUZU_CONNECT : R_YUZU_SERVER;
+            int target_id = yuzu_ui.host[0] ? R_YUZU_CONNECT : R_YUZU_SERVER;
             for (int i = 0; i < nrows; i++)
                 if (rows[i].id == target_id)
                 {
@@ -3634,9 +3861,11 @@ void menu_draw(float w, float h)
         int raw_val = r->kind == K_TEXT || r->id == R_NET_NAME || r->id == R_NET_STATUS || r->id == R_MOD_CODE;
         if (r->id == R_YUZU_SERVER && !strcmp(r->value, "(not set)"))
             raw_val = 0;
+        if (r->id == R_YUZU_PORT)
+            raw_val = 1;
         if (r->id == R_YUZU_PASSWORD && (!strcmp(r->value, "(none)") || !strcmp(r->value, "********")))
             raw_val = 0;
-        if (r->id == R_YUZU_CONNECT && strcmp(r->value, "(enter server first)") != 0)
+        if (r->id == R_YUZU_CONNECT && strcmp(r->value, "(enter address first)") != 0)
             raw_val = 1;
         if (r->kind == K_CHOICE && on)
             snprintf(v, sizeof v, "< %s >", raw_val ? r->value : ui_text(r->value));
@@ -3738,7 +3967,8 @@ void menu_draw(float w, float h)
                  editing == R_OSK              ? osk_title
                  : editing == R_NET_NAME       ? ui_text("Your name")
                  : editing == R_NET_CODE       ? ui_text(net.mode == NET_HOST ? "Room name" : "Lobby code")
-                 : editing == R_YUZU_SERVER    ? ui_text("Room server (host:port)")
+                 : editing == R_YUZU_SERVER    ? ui_text("Room address")
+                 : editing == R_YUZU_PORT      ? ui_text("Room port (1-65535)")
                  : editing == R_YUZU_NICKNAME  ? ui_text("Room nickname")
                  : editing == R_YUZU_PASSWORD  ? ui_text("Room password")
                                                : ui_text("Server (host:port)"));

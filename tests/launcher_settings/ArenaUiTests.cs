@@ -247,7 +247,8 @@ static partial class Tests
                 }
                 Environment.SetEnvironmentVariable("OPENSMASH_ARENA_CARD", "0");
                 var two = Paint(w, h, w == 1280 ? "play-no-arena.png" : "play-no-arena-smallest-854x480.png");
-                Check(two.Length == 3 && two.All(x => x.Bottom <= status + 0.5f), $"play page {w}x{h} without SSBU Arena: two columns above the status bar");
+                int expectedCards = OpenSmash.Core.YuzuRoomSettings.Supported ? 4 : 3;
+                Check(two.Length == expectedCards && two.All(x => x.Bottom <= status + 0.5f), $"play page {w}x{h} without SSBU Arena: two columns above the status bar");
             }
             Environment.SetEnvironmentVariable("OPENSMASH_ARENA_CARD", null);
             if (outDir != null)

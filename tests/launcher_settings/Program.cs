@@ -250,7 +250,7 @@ static partial class Tests
             var settings2 = (Setting[])typeof(LauncherForm).GetField("_settings", flags)!.GetValue(form2)!;
             bool On2(string key) => (bool)typeof(LauncherForm).GetMethod("SettingOn", flags)!.Invoke(form2, new object[] { settings2.First(x => x.Key == key) })!;
             Write("lobby", OpenSmash.Core.OnlineSettings.Yuzu);
-            Check(On2("yuzu_server") && On2("yuzu_nickname") && On2("yuzu_password") && On2("yuzu_profile") && !On2("name") && !On2("region") && !On2("direct"),
+            Check(On2("yuzu_server") && On2("yuzu_port") && On2("yuzu_nickname") && On2("yuzu_password") && On2("yuzu_profile") && !On2("name") && !On2("region") && !On2("direct"),
                   "yuzu lobby: room fields shown, native online fields hidden");
             Write("yuzu_server", "room.example:24872");
             Write("yuzu_nickname", "TestGuest");
