@@ -90,6 +90,8 @@ internal sealed class YuzuRoomForm : Form
         rows.Controls.Add(Line("YUZU ROOM", Theme.Text, 18, true, 0, (int)(4 * scale)));
         rows.Controls.Add(Line("Connect to an existing yuzu / Eden room server. After joining, open Local Wireless in the game to create or join a match.", Theme.Muted));
 
+        host.PlaceholderText = UiLocale.Text("127.0.0.1 or room.example.com");
+        password.PlaceholderText = UiLocale.Text("Optional (not saved)");
         var (initHost, initPort) = YuzuRoomSettings.SplitServer(Settings.Server);
         host.Text = initHost;
         port.Text = string.IsNullOrEmpty(initPort) ? YuzuRoomSettings.DefaultPort.ToString() : initPort;
@@ -162,7 +164,7 @@ internal sealed class YuzuRoomForm : Form
         profile.ForeColor = Theme.Text;
         profile.Width = width;
         profile.Margin = new Padding(0, 0, 0, gap);
-        profile.Items.AddRange(new object[] { "Eden / compatible", "Historical yuzu" });
+        profile.Items.AddRange(new object[] { UiLocale.Text("Eden / compatible"), UiLocale.Text("Historical yuzu") });
         profile.SelectedIndex = string.Equals(Settings.Profile, "yuzu", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         rows.Controls.Add(profile);
 
