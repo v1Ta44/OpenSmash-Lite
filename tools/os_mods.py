@@ -330,13 +330,27 @@ def main(argv):
         if cmd in ("enable", "disable"):
             if len(argv) < 3:
                 raise mods.Error("name the mod's folder")
-            changed = set_switches(tree, argv[2:], cmd == "enable")
-            if cmd == "enable":
-                changed = normalize_picks(tree, prefer=[n for n in argv[2:] if n != CODE]) or changed
-            if changed or CODE not in argv[2:]:
-                mods.apply(tree, log)
-            else:
-                log(f"{CODE_TITLE}: {'on' if cmd == 'enable' else 'off'} (counts when the game starts)")
+            saved = None
+            if os.path.exists(tree.state_path):
+                with open(tree.state_path, "rb") as f:
+                    saved = f.read()
+            try:
+                changed = set_switches(tree, argv[2:], cmd == "enable")
+                if cmd == "enable":
+                    changed = normalize_picks(tree, prefer=[n for n in argv[2:] if n != CODE]) or changed
+                if changed or CODE not in argv[2:]:
+                    mods.apply(tree, log)
+                else:
+                    log(f"{CODE_TITLE}: {'on' if cmd == 'enable' else 'off'} (counts when the game starts)")
+            except BaseException:
+                if saved is None:
+                    try:
+                        os.remove(tree.state_path)
+                    except OSError:
+                        pass
+                else:
+                    skyline.place(tree.state_path, saved)
+                raise
             return result(True)
         if cmd == "switch":
             if len(argv) < 4 or argv[-1] not in ("on", "off"):

@@ -85,8 +85,8 @@ def training_targets(root):
     sources = [(name, str(root / rel)) for name, rel in inputs(root) if rel.parent == TRAINING]
     lite_presets.check_training(tree, sources)
     module = nso.Module(str(root / "dump/exefs/main"))
-    return lite_presets.match_targets(module.image[:module.rodata.mem],
-                                       (root / TRAINING / lite_presets.TRAINING).read_bytes())
+    return lite_presets.training_targets(module.image[:module.rodata.mem],
+                                         (root / TRAINING / lite_presets.TRAINING).read_bytes())
 
 
 if __name__ == "__main__":

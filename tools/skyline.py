@@ -429,6 +429,9 @@ def missing_targets(tree, include_seed=False, extra=None):
         if (Path(tree, "portable-manifest.json").is_file() and windows_game_dll(tree)
                 and contract.is_file()):
             seeded.update(tuple(row) for row in json.loads(contract.read_text(encoding="utf-8"))[file])
+            if file == "hooks.txt":
+                import lite_presets
+                seeded.update(lite_presets.TRAINING_RUNTIME_HOOKS)
         requested = set(targets(p.skyline, file))
         if include_seed:
             requested |= seeded

@@ -322,6 +322,45 @@ class PortableTests(unittest.TestCase):
         os_mods.annotate(mods.Tree(str(tree)), info)
         self.assertEqual(info["online"], "")
 
+    def test_portable_training_runtime_hooks_and_enable_rollback(self):
+        from unittest import mock
+        import lite_presets
+        import mods
+        import os_mods
+        import skyline
+
+        tree = self.root / "portable_hooks"
+        (tree / "portable-manifest.json").parent.mkdir(parents=True, exist_ok=True)
+        (tree / "portable-manifest.json").write_text("{}", encoding="utf-8")
+        (tree / "build").mkdir(parents=True, exist_ok=True)
+        (tree / "build/ssbu_game.dll").write_bytes(b"MZ")
+        (tree / "build/training-targets.json").write_text(
+            json.dumps({"hooks.txt": [], "patches.txt": []}), encoding="utf-8")
+        (tree / "dump/skyline").mkdir(parents=True, exist_ok=True)
+        hook_lines = [
+            " ".join((m, f"{a:x}", *rest))
+            for m, a, *rest in lite_presets.TRAINING_RUNTIME_HOOKS
+        ]
+        (tree / "dump/skyline/hooks.txt").write_text("\n".join(hook_lines) + "\n", encoding="utf-8")
+        self.assertEqual(skyline.missing_targets(str(tree), include_seed=True), [])
+
+        # Unknown runtime hooks must still be blocked.
+        with open(tree / "dump/skyline/hooks.txt", "a", encoding="utf-8") as f:
+            f.write("main deadbeef\n")
+        self.assertEqual(skyline.missing_targets(str(tree), include_seed=True), ["hook main+0xdeadbeef"])
+
+        # Enabling a mod must roll back mods.json when mods.apply fails.
+        skin = tree / "mods/SkinMod"
+        skin.mkdir(parents=True, exist_ok=True)
+        state_path = tree / "mods/mods.json"
+        initial = {"order": ["SkinMod"], "mods": {"SkinMod": {"enabled": False}}, "code_patches": True}
+        state_path.write_text(json.dumps(initial), encoding="utf-8")
+        with mock.patch.object(os_mods, "ROOT", str(tree)), \
+             mock.patch.object(mods, "apply", side_effect=mods.Error("relink blocked")):
+            rc = os_mods.main(["os_mods.py", "enable", "SkinMod"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(json.loads(state_path.read_text(encoding="utf-8"))["mods"]["SkinMod"]["enabled"], False)
+
 
 if __name__ == "__main__":
     unittest.main()

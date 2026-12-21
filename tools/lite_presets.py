@@ -98,6 +98,32 @@ NEEDLES = {
 }
 INLINE = {"STALE_MENU", "STALE", "POKEMON_DECIDE", "LAYOUT_ARC_MALLOC", "TRAINING_RESET_CHECK"}
 
+# Fixed/symbol-resolved hooks installed at runtime by libparam_hook.nro and
+# libtraining_modpack.nro v7.1.1 on SSBU 13.0.5 (beyond the NEEDLES above).
+# Runtime appends every observed hook to dump/skyline/hooks.txt; keeping them
+# here lets portable installs and the packager recognize them as built-in.
+TRAINING_RUNTIME_HOOKS = (
+    # libparam_hook.nro
+    ("main", 0x3720ec0),
+    # libtraining_modpack.nro (main)
+    ("main", 0xb308d0),
+    ("main", 0x165be40), ("main", 0x165be60), ("main", 0x165be80), ("main", 0x165bea0),
+    ("main", 0x165bec0), ("main", 0x165bee0), ("main", 0x165bf00), ("main", 0x165bf20),
+    ("main", 0x1668c90), ("main", 0x1668cb0), ("main", 0x1668cd0), ("main", 0x1668cf0),
+    ("main", 0x1668d10), ("main", 0x1668d30), ("main", 0x1668d50), ("main", 0x1668d70),
+    ("main", 0x1ff0ab0), ("main", 0x1ff0ac0),
+    ("main", 0x2001030), ("main", 0x2001080), ("main", 0x2001260), ("main", 0x2001280),
+    ("main", 0x2001430), ("main", 0x2001440), ("main", 0x2001600), ("main", 0x2001610),
+    ("main", 0x2001630), ("main", 0x2001710),
+    ("main", 0x20176b0), ("main", 0x20176f0), ("main", 0x2017730), ("main", 0x2017bb0),
+    ("main", 0x2027bb0), ("main", 0x205cb30), ("main", 0x2081940), ("main", 0x208dd60),
+    ("main", 0x208de30), ("main", 0x208de50), ("main", 0x2092d40), ("main", 0x20aeda0),
+    ("main", 0x2281a20), ("main", 0x2284b20), ("main", 0x22ac290),
+    ("main", 0x2311bec, "inline"),
+    # libtraining_modpack.nro (lua2cpp_common)
+    ("lua2cpp_common", 0xa1e0), ("lua2cpp_common", 0x15df0), ("lua2cpp_common", 0x18cea0),
+)
+
 
 def match_targets(text, plugin):
     requests = {"hooks.txt": [], "patches.txt": []}
@@ -112,6 +138,12 @@ def match_targets(text, plugin):
         else:
             suffix = ("inline",) if label in INLINE else ()
             requests["hooks.txt"].append(("main", at, *suffix))
+    return requests
+
+
+def training_targets(text, plugin):
+    requests = match_targets(text, plugin)
+    requests["hooks.txt"].extend(TRAINING_RUNTIME_HOOKS)
     return requests
 
 
@@ -130,7 +162,7 @@ def check_training(tree, sources, allow_relink=False):
     module = nso.Module(str(main))
     if module.build_id != game_version.MAIN_BUILD_ID:
         raise ValueError("Training requires SSBU 13.0.5")
-    requests = match_targets(module.image[:module.rodata.mem], payload[TRAINING])
+    requests = training_targets(module.image[:module.rodata.mem], payload[TRAINING])
     skyline.guard(tree, allow_relink=allow_relink, extra=requests)
     if skyline.allowed(allow_relink):
         # Explicit opt-in stages only locally proven targets for the next game build.
