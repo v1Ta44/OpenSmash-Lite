@@ -656,7 +656,8 @@ namespace OpenSmash.Launcher
             if (_shaderUi)
             {
                 PaintJobStrip(g, W, y, h, s,
-                    string.IsNullOrEmpty(_shaderDetail) ? "Preparing shaders" : _shaderDetail,
+                    (_shaderRenderer.Length > 0 ? UiLocale.Text(_shaderRenderer) + "  ·  " : "")
+                    + UiLocale.Text(string.IsNullOrEmpty(_shaderDetail) ? "Preparing shaders" : _shaderDetail),
                     _shaderFrac, _shaderEta);
                 PopFade(g, st);
                 return;

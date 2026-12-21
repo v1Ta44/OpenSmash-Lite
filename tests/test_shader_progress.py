@@ -26,8 +26,10 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(S.marker_text(10, None), 'version 10\n')
         self.assertIn('\nspirv g1001.01100600\n', S.marker_text(10, 'g1001.01100600'))
         launcher = (ROOT / 'OpenSmash.Launcher' / 'LauncherForm.cs').read_text(encoding='utf-8')
-        self.assertIn('"\\nspirv "', launcher)
-        self.assertIn('SHADER_CACHE_SPV_VERSION', launcher)   # (this version's names: an older version's SPIR-V is not enough)
+        self.assertIn('psi.ArgumentList.Add("--status")', launcher)
+        self.assertIn('status.GetProperty("ready").GetBoolean()', launcher)
+        self.assertIn('psi.ArgumentList.Add("--if-needed")', launcher)
+        self.assertIn('Environment.GetEnvironmentVariable("OPENSMASH_SHADERS_AUTO") != "0"', launcher)
 
     def test_a_marker_for_other_spirv_names_is_removed(self):
         # (#330 changed g1001 to g1002; the launcher's "\nspirv " check let the stale cache count as prepared)
@@ -59,7 +61,7 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(S.marker_text(10, None, 1002), 'version 10\ndxbc v1002\n')
         self.assertEqual(S.marker_text(10, 'g1002.01100600', 1002),
                          'version 10\ndxbc v1002\nspirv g1002.01100600\n')
-        for rel in (('OpenSmash.Launcher', 'LauncherForm.cs'), ('OpenSmash.Avalonia', 'Shaders.cs')):
+        for rel in (('tools', 'shader_aot.py'), ('OpenSmash.Avalonia', 'Shaders.cs')):
             self.assertIn('SHADER_CACHE_DXBC_VERSION', (ROOT / Path(*rel)).read_text(encoding='utf-8'))
 
     def test_parse(self):

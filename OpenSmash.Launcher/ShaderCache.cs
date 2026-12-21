@@ -25,6 +25,7 @@ namespace OpenSmash.Launcher
         static readonly string[] Markers =
         {
             "complete.txt",        // Prepare Shaders finished (the launcher's ShadersDone)
+            "vulkan_ready.txt", "vulkan_pipelines.done", "shader_backend.json",
             "prepare_tries.txt",   // the game's own preparation attempts
             "warm.done", "prewarm-all.done", "warm.log", "warm.lock",   // D3D11 warm passes
         };
@@ -37,13 +38,16 @@ namespace OpenSmash.Launcher
             var list = new List<string>();
             string dir = Folder(repo);
             if (!Directory.Exists(dir)) return list;
-            string marker = Path.Combine(dir, "complete.txt");
-            if (File.Exists(marker)) list.Add(marker);
+            // Drop every readiness flag before touching any binary, even on an interrupted rebuild.
+            foreach (string marker in Markers)
+            {
+                string path = Path.Combine(dir, marker);
+                if (File.Exists(path)) list.Add(path);
+            }
             foreach (string path in Directory.EnumerateFiles(dir, "*", SearchOption.TopDirectoryOnly))
             {
                 string name = Path.GetFileName(path);
-                if (name.Equals("complete.txt", StringComparison.OrdinalIgnoreCase)) continue;
-                if (Array.Exists(Markers, m => m.Equals(name, StringComparison.OrdinalIgnoreCase)) || Array.Exists(Compiled, r => r.IsMatch(name)))
+                if (Array.Exists(Compiled, r => r.IsMatch(name)))
                     list.Add(path);
             }
             string nvidia = Path.Combine(dir, "nvidia");

@@ -79,6 +79,8 @@ FORBIDDEN_FILES = {
     'online_delay.txt', 'online_protocol.txt', 'online_rollback.txt',
     'display.ini', 'controllers.ini', 'launcher.ini',
     'dump/game_source.txt', 'dump/shadercache/warm_picks.txt',
+    'dump/shadercache/shader_backend.json', 'dump/shadercache/vulkan_pipelines.done',
+    'dump/shadercache/complete.txt', 'dump/shadercache/vulkan_ready.txt',
     'dump/skyline/probe.log', 'build/mod-check-path.txt', 'build/launch_mode.txt',
     'tools/modmanager/installed.json', '.env',
 }
@@ -804,6 +806,8 @@ def make_plan(options: Options) -> Plan:
               '运行平台：Windows 10/11 x64，CPU 指令集与 build/isa.txt 一致。\n'
               '本包已排除原机的存档、相册、Mii、账号与登录凭据、个人配置、个人模组及本机路径。\n'
               '首次启动可按需重新配置画面、手柄、昵称与在线选项；更换显卡后可能重新生成管线缓存。\n'
+              '自动模式优先使用 Vulkan。AMD 显卡会准备精确半浮点着色器，避免场景变黑。\n'
+              '仅在回退或选用 Direct3D 11 时准备 DXBC。首次校验和管线预热可在后台完成。\n'
               '请在英文路径下运行（可含空格），以兼容现有游戏运行时的路径处理。\n')
     # The Python hint is refreshed on every launch and intentionally has no old absolute path.
     generated(plan, 'build/python_path.txt', '')

@@ -65,7 +65,10 @@ def unpack_shader_seed(root: Path, progress=None) -> dict:
             return {'unpacked': 0, 'skipped': 0, 'total': 0, 'removed': False}
         unpacked = 0
         skipped = 0
-        total = 0
+        # A seed supplies files only. Revalidate coverage locally against the game's discovered keys.
+        for marker in ('complete.txt', 'vulkan_ready.txt', 'vulkan_pipelines.done'):
+            (cache_dir / marker).unlink(missing_ok=True)
+        total = None
         done = 0
         with seed.open('rb') as raw, _open_zstd_reader(raw) as zstream:
             with tarfile.open(fileobj=zstream, mode='r|') as tar:
@@ -81,6 +84,8 @@ def unpack_shader_seed(root: Path, progress=None) -> dict:
                         if progress:
                             progress(0, total)
                         continue
+                    if idx == 0:
+                        raise ValueError('Missing .seed-meta.json in shader seed archive')
                     if (not member.isfile() or '/' in member.name or '\\' in member.name
                             or '..' in member.name or not SHADER_SEED_ENTRY_RE.fullmatch(member.name)):
                         raise ValueError('Unsafe shader seed entry: ' + member.name)
@@ -107,6 +112,8 @@ def unpack_shader_seed(root: Path, progress=None) -> dict:
                     done += 1
                     if progress and (done % 250 == 0):
                         progress(done, total)
+        if total is None or total != done:
+            raise ValueError('Shader seed entry count does not match metadata')
         if progress:
             progress(done, total or done)
         seed.unlink()
@@ -132,6 +139,8 @@ PRIVACY_FORBIDDEN_FILES = (
     'online_delay.txt', 'online_protocol.txt', 'online_rollback.txt',
     'display.ini', 'controllers.ini', 'launcher.ini',
     'dump/game_source.txt', 'dump/shadercache/warm_picks.txt',
+    'dump/shadercache/shader_backend.json', 'dump/shadercache/vulkan_pipelines.done',
+    'dump/shadercache/complete.txt', 'dump/shadercache/vulkan_ready.txt',
     'dump/skyline/probe.log', 'build/mod-check-path.txt', 'build/launch_mode.txt',
     'tools/modmanager/installed.json', '.env',
 )

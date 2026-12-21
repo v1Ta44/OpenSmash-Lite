@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tools'))
 import glslang_lib  # noqa: E402
@@ -22,6 +23,16 @@ def release(dll, listed=None):
 
 
 class PrebuiltTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, OPENSMASH_REPO="example/OpenSmash-Lite"))
+
+    def test_no_upstream_fetch(self):
+        with mock.patch.dict(os.environ, OPENSMASH_REPO="OpenSmash-Ultimate/OpenSmash-Ultimate"), tempfile.TemporaryDirectory() as d:
+            get = mock.Mock()
+            with self.assertRaisesRegex(Exception, "Lite owner/repo"):
+                glslang_lib.fetch_prebuilt(os.path.join(d, "ssbu_glslang.dll"), get=get)
+            get.assert_not_called()
+
     def test_key_is_stable_and_names_the_version(self):
         self.assertEqual(glslang_lib.prebuilt_key(), glslang_lib.prebuilt_key())
         self.assertTrue(glslang_lib.prebuilt_tag().startswith(f'glslang-{glslang_lib.VERSION}-'))
@@ -33,6 +44,8 @@ class PrebuiltTests(unittest.TestCase):
             self.assertTrue(glslang_lib.fetch_prebuilt(dll, get=get, log=lambda *a: None))
             with open(dll, 'rb') as f:
                 self.assertEqual(f.read(), b'MZ prebuilt')
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(all(url.startswith("https://github.com/example/OpenSmash-Lite/releases/") for url in calls))
             n = len(calls)
             self.assertTrue(glslang_lib.fetch_prebuilt(dll, get=get, log=lambda *a: None))
             self.assertEqual(len(calls), n)   # (current: nothing downloaded)
@@ -41,7 +54,7 @@ class PrebuiltTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             dll = os.path.join(d, 'ssbu_glslang.dll')
             get, _ = release(b'MZ tampered', listed=b'MZ prebuilt')
-            with self.assertRaises(Exception):
+            with self.assertRaisesRegex(Exception, "does not match its SHA-256"):
                 glslang_lib.fetch_prebuilt(dll, get=get, log=lambda *a: None)
             self.assertFalse(os.path.exists(dll))
 

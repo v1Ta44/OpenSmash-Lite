@@ -39,13 +39,20 @@ static partial class Tests
     }
 
     [STAThread]
-    static int Main()
+    static int Main(string[] args)
     {
         Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
         string root = Path.Combine(Path.GetTempPath(), "launcher settings tests " + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
+            if (args.SequenceEqual(new[] { "--shaders" }))
+            {
+                ShaderRebuild(Path.Combine(root, "shaders"));
+                ShaderLaunch(Path.Combine(root, "launcher"));
+                Console.WriteLine($"{count} checks passed");
+                return 0;
+            }
             Lobby();
             SetupReportChecks(Path.Combine(root, "setup reports"));   // (v0.5.5: SetupReportTests.cs)
             OnlineRules(Path.Combine(root, "online"));
@@ -86,6 +93,67 @@ static partial class Tests
         finally { try { Directory.Delete(root, true); } catch (IOException) { } }
     }
 
+    // A fake status command and worker exercise the actual WinForms decision without a game installation.
+    static void ShaderLaunch(string repo)
+    {
+        Directory.CreateDirectory(Path.Combine(repo, "build"));
+        Directory.CreateDirectory(Path.Combine(repo, "tools"));
+        File.WriteAllText(Path.Combine(repo, "build", "ssbu.exe"), "");
+        File.WriteAllText(Path.Combine(repo, "tools", "shader_aot.py"), """
+            import json, os, pathlib, sys
+            assert not os.getenv("SSBU_RENDERER") and not os.getenv("SSBU_DISPLAY")
+            if "--status" in sys.argv:
+                backend = pathlib.Path("backend").read_text()
+                print(json.dumps(dict(backend=backend, ready=backend=="vulkan", warm=False, exact=False, reason="test", tag=None)))
+            else:
+                pathlib.Path("worker").write_text(" ".join(sys.argv[1:]))
+            """);
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        string? auto = Environment.GetEnvironmentVariable("OPENSMASH_SHADERS_AUTO");
+        string? renderer = Environment.GetEnvironmentVariable("SSBU_RENDERER");
+        string? display = Environment.GetEnvironmentVariable("SSBU_DISPLAY");
+        try
+        {
+            Environment.SetEnvironmentVariable("SSBU_RENDERER", "direct3d11");
+            Environment.SetEnvironmentVariable("SSBU_DISPLAY", "foreign.ini");
+            foreach (var mode in new[] { "ready", "prompt", "low" })
+            {
+                File.WriteAllText(Path.Combine(repo, "backend"), mode == "ready" ? "vulkan" : "direct3d11");
+                Environment.SetEnvironmentVariable("OPENSMASH_SHADERS_AUTO", mode == "prompt" ? "0" : "1");
+                var (form, call, _) = Open(repo);
+                using (form)
+                {
+                    _ = form.Handle;
+                    object? Field(string name) => typeof(LauncherForm).GetField(name, flags)!.GetValue(form);
+                    typeof(LauncherForm).GetField("_pythonExe", flags)!.SetValue(form, "python");
+                    call("AskShadersIfNeeded");
+                    var deadline = DateTime.UtcNow.AddSeconds(10);
+                    while (DateTime.UtcNow < deadline && ((string)Field("_shaderRenderer")! == "" ||
+                           (mode == "low" && !File.Exists(Path.Combine(repo, "worker")))))
+                    {
+                        Application.DoEvents();
+                        Thread.Sleep(10);
+                    }
+                    Check((string)call("RendererChip")! == (mode == "ready" ? "VULKAN RENDERER" : "D3D11 FALLBACK"), mode + " renderer chip");
+                    Check((bool)Field("_shaderPrompt")! == (mode == "prompt"), mode + " prompt");
+                    Check((Field("_shaderProc") != null) == (mode == "low"), mode + " worker");
+                    if (mode == "low")
+                    {
+                        var worker = (System.Diagnostics.Process)Field("_shaderProc")!;
+                        Check(worker.WaitForExit(5000) && worker.ExitCode == 0 &&
+                              File.ReadAllText(Path.Combine(repo, "worker")) == "--if-needed --priority low", "low priority on demand");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("OPENSMASH_SHADERS_AUTO", auto);
+            Environment.SetEnvironmentVariable("SSBU_RENDERER", renderer);
+            Environment.SetEnvironmentVariable("SSBU_DISPLAY", display);
+        }
+    }
+
     // Settings > Storage > REBUILD SHADERS: which files of dump\shadercache go (ShaderCache.RebuildTargets), and that the
     // game's other files, a file the list does not know and drawn_keys.txt stay.
     static void ShaderRebuild(string repo)
@@ -96,7 +164,9 @@ static partial class Tests
         File.WriteAllText(Path.Combine(dir, "nvidia", "GLCache", "38af177a636d64eb6428bd306291f7a8", "x.bin"), "x");
         string[] gone =
         {
-            "complete.txt", "prepare_tries.txt", "warm.done", "prewarm-all.done", "warm.log", "warm.lock",
+            "complete.txt", "vulkan_ready.txt", "vulkan_pipelines.done", "shader_backend.json",
+            "g1052.01100600_ps_4e9c6d74942d892b_00000007_0000000000000000.spv",
+            "prepare_tries.txt", "warm.done", "prewarm-all.done", "warm.log", "warm.lock",
             "v10_vs_0123456789abcdef_000003ff_0000000000000000.dxbc",
             "v9_PS_0123456789abcdef_0000003f_0000000000000000.dxbc",
             "g1002.01100600_ps_4e9c6d74942d892b_00000007_0000000000000000.spv",
@@ -105,7 +175,7 @@ static partial class Tests
             "vulkan_10de_2d05.pipelines", "vulkan_10de_2d05.warm", "vulkan_10de_2d05.warm.warming", "vulkan_10de_2d05.warm.capped",
             "vulkan_10de_2d05.pipelines.1234.tmp", "vulkan_10de_2d05.pipelines.vk99.tmp",
         };
-        string[] kept = { "drawn_keys.txt", "notes.txt", "vulkan_pipelines.warm", "v10_vs_readme.txt", "g1002.spv" };
+        string[] kept = { "seed.tar.zst", "vulkan_auto_trial.txt", "vulkan_1002_1234.lost", "drawn_keys.txt", "notes.txt", "vulkan_pipelines.warm", "v10_vs_readme.txt", "g1002.spv" };
         foreach (var f in gone.Concat(kept)) File.WriteAllText(Path.Combine(dir, f), "x");
         string[] outside =
         {

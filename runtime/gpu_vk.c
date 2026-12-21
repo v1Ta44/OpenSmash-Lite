@@ -7017,11 +7017,11 @@ static void trial_undo(void) {   /* (the start declined or failed: no strike) */
     else DeleteFileA(trial_path);
 }
 
-static const GfxBackend *start_backend(char *why, size_t size, int automatic);
+static const GfxBackend *start_backend(char *why, size_t size, int automatic, int probe);
 
-const GfxBackend *vk_backend_start(char *why, size_t size, int automatic) {
+const GfxBackend *vk_backend_start(char *why, size_t size, int automatic, int probe) {
     trial_path_make();
-    if (!automatic) DeleteFileA(trial_path);   /* (asked for by name: auto tries it again after this) */
+    if (!automatic) { if (!probe && !vk_warm_only()) DeleteFileA(trial_path); }   /* (asked for by name: auto tries it again after this) */
     else {
         trial_before = trial_read();
         if (trial_before >= TRIAL_STRIKES) {
@@ -7029,10 +7029,10 @@ const GfxBackend *vk_backend_start(char *why, size_t size, int automatic) {
                      "closed early): Direct3D 11. Settings > Display > Renderer = vulkan tries Vulkan again", trial_before, trial_path);
             return NULL;
         }
-        if (trial_write(trial_before + 1)) trial_open = 1;
-        else fprintf(stderr, "[vulkan] renderer = auto: %s could not be written: a crash of the Vulkan renderer will not be noticed next time\n", trial_path);
+        if (!probe && !vk_warm_only() && trial_write(trial_before + 1)) trial_open = 1;
+        else if (!probe && !vk_warm_only()) fprintf(stderr, "[vulkan] renderer = auto: %s could not be written: a crash of the Vulkan renderer will not be noticed next time\n", trial_path);
     }
-    const GfxBackend *b = start_backend(why, size, automatic);
+    const GfxBackend *b = start_backend(why, size, automatic, probe);
     if (!b) {
         trial_undo();
         start_undo();   /* (whatever return left something: the device, the surface on the window Direct3D 11 now draws in, the instance) */
@@ -7040,19 +7040,21 @@ const GfxBackend *vk_backend_start(char *why, size_t size, int automatic) {
     return b;
 }
 
-static const GfxBackend *start_backend(char *why, size_t size, int automatic) {
-    nv_cache_vulkan_setup(cache_dir());   /* (NVIDIA's driver cache in the game's folder: before the driver loads, gpu_nvcache.c) */
+static const GfxBackend *start_backend(char *why, size_t size, int automatic, int probe) {
+    if (!probe) nv_cache_vulkan_setup(cache_dir());   /* (NVIDIA's driver cache in the game's folder: before the driver loads, gpu_nvcache.c) */
     PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)vk_loader(why, size);
     if (!gipa) return NULL;
     InitializeCriticalSection(&lock);
-    window = (HWND)gfx_window_open();
+    /* A hidden, non-activating surface exercises the real presentation queue checks. */
+    window = probe ? CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 16, 16, NULL, NULL, GetModuleHandleW(NULL), NULL)
+                   : (HWND)gfx_window_open();
     if (!window) { snprintf(why, size, "the game's window could not be made"); return NULL; }
 #ifdef _WIN32
     /* (as Direct3D's start does, gpu_d3d11.c WARM_GAME: Prepare Shaders (tools/shader_aot.py) pauses its compile while a
      * game holds this. The Vulkan start never made it, so with Vulkan drawing - the default - the compile went on at
      * full pace on every core through the player's matches. Kept for the process's life. SSBU_VK_GAME_MUTEX=0: as before.
      * Not the warm-only pass: it is no game, and ends when one starts.) */
-    { const char *off = getenv("SSBU_VK_GAME_MUTEX"); if (!(off && *off == '0') && !vk_warm_only()) CreateMutexA(NULL, FALSE, GAME_RUNNING); }
+    { const char *off = getenv("SSBU_VK_GAME_MUTEX"); if (!probe && !(off && *off == '0') && !vk_warm_only()) CreateMutexA(NULL, FALSE, GAME_RUNNING); }
 #endif
     vkCreateInstance_ = (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance");
     if (!vkCreateInstance_) { snprintf(why, size, "the Vulkan loader lacks vkCreateInstance"); return NULL; }
@@ -7086,6 +7088,8 @@ static const GfxBackend *start_backend(char *why, size_t size, int automatic) {
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(physical, &props);
     snprintf(card, sizeof card, "%s", props.deviceName);
+    fprintf(stderr, "[gfx] Vulkan device vendor=%04x device=%04x driver=%u name=%s\n",
+            props.vendorID, props.deviceID, props.driverVersion, card);
     /* (auto: Vulkan on AMD's, NVIDIA's and Intel's cards - gpu_backend.c asked Direct3D 11's choice of card first; this is Vulkan's;
      * SSBU_VK_AUTO_VENDOR=<hex PCI vendor> names another, to test auto elsewhere) */
     unsigned auto_vendor = getenv("SSBU_VK_AUTO_VENDOR") ? (unsigned)strtoul(getenv("SSBU_VK_AUTO_VENDOR"), NULL, 16) : 0x1002;
@@ -7103,10 +7107,10 @@ static const GfxBackend *start_backend(char *why, size_t size, int automatic) {
         if (lf) { if (fscanf(lf, "driver %u", &was) != 1) was = 0; fclose(lf); }
         if (!automatic) {
             fprintf(stderr, "[vulkan] renderer = vulkan: %s taken away (Vulkan lost its device on this card before; asked for by name, it is tried again)\n", lost_path);
-            DeleteFileA(lost_path);
+            if (!probe) DeleteFileA(lost_path);
         } else if (was != props.driverVersion) {   /* (a new driver; or a file cut short or unreadable: no driver, tried again) */
             fprintf(stderr, "[vulkan] renderer = auto: %s lost its device with another driver (%u, now %u): Vulkan is tried again\n", card, was, props.driverVersion);
-            DeleteFileA(lost_path);
+            if (!probe) DeleteFileA(lost_path);
         } else {
             snprintf(why, size, "Vulkan lost its device on %s with this driver before: Direct3D 11. Esc > Settings > Display > "
                      "Renderer = vulkan, a new driver, or deleting %s tries Vulkan again", card, lost_path);
@@ -7222,6 +7226,12 @@ static const GfxBackend *start_backend(char *why, size_t size, int automatic) {
      * under SPIR-V names of its own; SSBU_EXACT_F16=0 / 1 decides for any card. Said to the shader preparation this
      * start may run (shader_aot.py's shaderaot reads the same variable), so it makes the files this start reads. */
     shader_set_exact_f16(limits_vendor == 0x1002);
+    fprintf(stderr, "[gfx] Vulkan exact-f16=%d (AMD uses exact half conversion to avoid black stages)\n", shader_exact_f16());
+    if (probe) {
+        start_undo();
+        DestroyWindow(window);
+        return &VULKAN;   /* result only: the probe process exits immediately */
+    }
     if (shader_exact_f16() && use_glslang()) {
 #ifdef _WIN32
         SetEnvironmentVariableA("SSBU_EXACT_F16", "1");   /* (Windows alone prepares SPIR-V ahead: shader_aot.py spirv_names) */
@@ -7320,8 +7330,8 @@ void vk_match_want(unsigned long long key, int first) { (void)key; (void)first; 
 void vk_match_wait(void) {}
 void vk_warm_hint(unsigned long long key, int pick) { (void)key; (void)pick; }
 
-const struct GfxBackend *vk_backend_start(char *why, size_t size, int automatic) {
-    (void)automatic;
+const struct GfxBackend *vk_backend_start(char *why, size_t size, int automatic, int probe) {
+    (void)automatic; (void)probe;
     snprintf(why, size, "this program has no Vulkan back end (Windows builds with the Vulkan headers have it)");
     return NULL;
 }

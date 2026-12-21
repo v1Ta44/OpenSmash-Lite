@@ -176,7 +176,7 @@ def prebuilt_tag():
 
 
 def fetch_prebuilt(dll, get=None, log=print):
-    """ssbu_glslang.dll from OpenSmash-Ultimate's release prebuilt_tag() (.github/workflows/glslang-release.yml),
+    """ssbu_glslang.dll from the configured Lite release prebuilt_tag() (.github/workflows/glslang-release.yml),
     checked against its SHA256SUMS; a stamp beside it (ssbu_glslang.key) says which. True when it is there."""
     import runtime_fetch
     get = get or runtime_fetch.download
@@ -189,11 +189,11 @@ def fetch_prebuilt(dll, get=None, log=print):
     except OSError:
         pass
     tag = prebuilt_tag()
-    url = runtime_fetch.URL
-    want = runtime_fetch.sums(get(url.format(tag=tag, name="SHA256SUMS")).decode("utf-8", "replace"))
+    repo = runtime_fetch.release_repo()
+    want = runtime_fetch.sums(get(runtime_fetch.URL.format(repo=repo, tag=tag, name="SHA256SUMS")).decode("utf-8", "replace"))
     if DLL_NAME not in want:
         raise runtime_fetch.Error(f"the release {tag} has no {DLL_NAME}")
-    data = get(url.format(tag=tag, name=DLL_NAME))
+    data = get(runtime_fetch.URL.format(repo=repo, tag=tag, name=DLL_NAME))
     if hashlib.sha256(data).hexdigest() != want[DLL_NAME]:
         raise runtime_fetch.Error(f"{DLL_NAME} of {tag} does not match its SHA-256")
     os.makedirs(os.path.dirname(os.path.abspath(dll)), exist_ok=True)

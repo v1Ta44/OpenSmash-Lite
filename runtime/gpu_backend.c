@@ -8,7 +8,7 @@
  * Until the choice the table holds starters: the entry points that draw (or can start the back
  * end) make the choice, then call the chosen back end's; the questions answer as a back end that has
  * not started does (nothing kept, nothing drawn) without making it. The choice: display.ini's
- * renderer (gpu_display.c) - Direct3D 11 (gpu_d3d11.c) by default, as before; vulkan starts the
+ * renderer (gpu_display.c) - on Windows auto tries Vulkan on supported cards. vulkan starts the
  * Vulkan back end (gpu_vk.c), and Direct3D 11 draws if it cannot start, saying why. After the choice
  * each entry point is one indirect call into the chosen back end. */
 #ifndef __APPLE__
@@ -77,8 +77,9 @@ static const GfxBackend D3D11 = {
 /* ---- the choice ------------------------------------------------------------------------------ */
 static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
 
-static BOOL CALLBACK choose(PINIT_ONCE o, PVOID p, PVOID *c) {
-    (void)o; (void)p; (void)c;
+/* --shader-backend uses this same selection, including the DXGI gate and Vulkan's own
+ * device choice. No game library, controller, trial strike or pipeline warm-up. */
+static const GfxBackend *select_backend(int probe) {
     const GfxBackend *b = &D3D11;
     int asked = display_renderer();
 #ifdef _WIN32
@@ -86,7 +87,7 @@ static BOOL CALLBACK choose(PINIT_ONCE o, PVOID p, PVOID *c) {
 #else
     int automatic = 0;
 #endif
-    char why[600];
+    char why[600] = "explicit selection";
 #ifdef _WIN32
     if (automatic) {   /* (the card Direct3D 11 would take, through DXGI: on another vendor's, Vulkan is not even loaded) */
         const char *test = getenv("SSBU_VK_AUTO_VENDOR");   /* (testing: another vendor taken for AMD's) */
@@ -108,10 +109,28 @@ static BOOL CALLBACK choose(PINIT_ONCE o, PVOID p, PVOID *c) {
     }
 #endif
     if (asked == RENDERER_VULKAN || automatic) {
-        const GfxBackend *v = vk_backend_start(why, sizeof why, automatic);
+        const GfxBackend *v = vk_backend_start(why, sizeof why, automatic, probe);
         if (v) { b = v; gfx_renderer_chosen(RENDERER_VULKAN, NULL); }
         else gfx_renderer_chosen(RENDERER_DEFAULT, why);
     }
+#ifdef _WIN32
+    fprintf(stderr, "[gfx] shader-backend requested=%s selected=%s reason=%s\n",
+            renderer_name(asked), b == &D3D11 ? "direct3d11" : "vulkan", b == &D3D11 ? why : "Vulkan device ready");
+    fflush(stderr);
+#endif
+    return b;
+}
+
+#ifdef _WIN32
+int gfx_probe_backend(void) {
+    select_backend(1);
+    return 0;
+}
+#endif
+
+static BOOL CALLBACK choose(PINIT_ONCE o, PVOID p, PVOID *c) {
+    (void)o; (void)p; (void)c;
+    const GfxBackend *b = select_backend(0);
 #ifdef _WIN32
     /* (#665) SSBU_VK_WARM_ONLY=1 is tools/shader_aot.py's windowless start that fills the driver's Vulkan pipeline cache
      * (gpu_vk.c vk_warm_only_run). Drawing with Direct3D 11 it has nothing to make, and it ran on as a headless game for

@@ -74,6 +74,14 @@ def check(exe):
     return r.returncode == 0, (r.stdout + r.stderr).strip()
 
 
+def release_repo():
+    repo = os.getenv("OPENSMASH_REPO", "").strip()
+    if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}", repo)
+            or repo.rstrip(".").lower().removesuffix(".git") == "opensmash-ultimate/opensmash-ultimate"):
+        raise Error("Set OPENSMASH_REPO to a Lite owner/repo")
+    return repo
+
+
 def fetch(tag, build=os.path.join(ROOT, "build"), get=download, run_check=check, log=print):
     # (v0.5.0: an OpenSmash release vX.Y.Z carries the runtime of its commit too, .github/workflows/release.yml)
     if not (tag.startswith("runtime-v") or re.fullmatch(r"v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", tag)):
@@ -84,10 +92,7 @@ def fetch(tag, build=os.path.join(ROOT, "build"), get=download, run_check=check,
         raise Error("this build has no ssbu_game.dll: the prebuilt runtime needs a build made with tools/build_game.py --game-dll")
     if os.path.isfile(os.path.join(ROOT, "portable-manifest.json")):
         raise Error("Use OpenSmash.exe --lite-update for portable installations")
-    repo = os.getenv("OPENSMASH_REPO", "").strip()
-    if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}", repo)
-            or repo.rstrip(".").lower().removesuffix(".git") == "opensmash-ultimate/opensmash-ultimate"):
-        raise Error("Set OPENSMASH_REPO to a Lite owner/repo")
+    repo = release_repo()
     name = f"opensmash-runtime-windows-{isa_of(build)}.zip"
     want = sums(get(URL.format(repo=repo, tag=tag, name="SHA256SUMS")).decode("utf-8", "replace")).get(name)
     if not want:

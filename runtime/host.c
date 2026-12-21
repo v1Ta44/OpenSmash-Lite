@@ -2558,6 +2558,12 @@ int main(int argc, char **argv) {
     const char *dir = argc >= 2 ? argv[1] : NULL;
     int options = 2;   /* (where the options after it start) */
 #ifdef _WIN32
+    if (argc == 2 && !strcmp(argv[1], "--shader-backend")) {
+        int gfx_probe_backend(void);
+        rt_data_dir = "dump/modules";
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        return gfx_probe_backend();
+    }
     if (argc == 2 && !strcmp(argv[1], "--yuzu-client-check")) { puts("yuzu-room-client protocol=1"); return 0; }
     if (argc >= 6 && !strcmp(argv[1], "--write-dump")) return write_dump_main(argv);
     if (argc >= 3 && !strcmp(argv[1], "--warm-shaders")) return gfx_warm_shaders_main(argv[2], argc >= 4 ? argv[3] : "");

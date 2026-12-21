@@ -64,6 +64,7 @@ namespace OpenSmash.Launcher
         string _version = "";
         bool _built = false;
         int _plugins = 0;
+        string _gpuIni = "";
         string _rendererIni = "";   // display.ini's renderer, as RefreshInfo last read it
         List<ModInfo> _mods = new();
         bool _modsModded;
@@ -315,10 +316,12 @@ namespace OpenSmash.Launcher
             // read again, so the page and the renderer chip show what the game will use.
             Activated += (s, e) =>
             {
-                if (_settingsLoaded) { ReloadSettingsIfChanged(); return; }
-                string before = _rendererIni;
+                var before = (_rendererIni, _gpuIni);
+                if (_settingsLoaded) ReloadSettingsIfChanged();
                 ReadRendererIni();
-                if (before != _rendererIni) Invalidate();
+                if (before == (_rendererIni, _gpuIni)) return;
+                if (!preview && _shaderCheck != 0) AskShadersIfNeeded();
+                Invalidate();
             };
             Shown += async (s, e) =>
             {
@@ -457,6 +460,7 @@ namespace OpenSmash.Launcher
             try
             {
                 string display = GameFolder.ConfigFile(_repo, "display.ini");
+                _gpuIni = IniValue(display, "", "gpu") ?? "";
                 _rendererIni = SettingDefaults.RendererShown(IniValue(display, "", "renderer"), IniValue(display, "", "renderer_menu"));
             }
             catch { _rendererIni = ""; }
@@ -469,7 +473,10 @@ namespace OpenSmash.Launcher
             return SettingDefaults.Renderer(v);
         }
 
-        string RendererChip() => RendererAsked() switch { "vulkan" => "VULKAN RENDERER", "direct3d11" => "D3D11 RENDERER", _ => "AUTO RENDERER" };
+        string _shaderRenderer = "";
+        int _shaderCheck;
+
+        string RendererChip() => _shaderRenderer.Length != 0 ? _shaderRenderer : RendererAsked() switch { "vulkan" => "VULKAN RENDERER", "direct3d11" => "D3D11 RENDERER", _ => "AUTO RENDERER" };
 
         int _modsGen;
 
@@ -1830,6 +1837,7 @@ namespace OpenSmash.Launcher
             if (why.Length > 0) { UiLocale.Message(this, UiLocale.Text(why), "OpenSmash", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             if (UiLocale.Message(this, UiLocale.Text("Rebuild the shaders?\n\nThis install's compiled shaders and graphics caches are deleted and Prepare Shaders compiles them all again. That takes a while, and the first start after it is slower while the graphics driver fills its cache again. Game files, saves and mods are not touched."),
                                  "OpenSmash", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            ++_shaderCheck;
             _shaderClearing = true;
             _shaderUi = true;
             _shaderFrac = 0;
@@ -2415,7 +2423,13 @@ namespace OpenSmash.Launcher
                 }
             }
             catch { }
+            bool checkShaders = _changed.Contains("renderer") || _changed.Contains("gpu");
             _changed.Clear();   // (written: the game's later changes stay)
+            if (checkShaders && Visible && !Disposing)
+            {
+                ReadRendererIni();
+                AskShadersIfNeeded();
+            }
             _settingsStamp = SettingsFilesStamp();   // (what was just written is what the page shows)
             if (!yuzuLobby && serverChanged && !serverReady) { _changed.Add("lobby"); _changed.Add("code"); _changed.Add("server"); }
             // (only when changed here: written at every close, a stale copy once hid the lobby the game's menu had picked)
@@ -4428,54 +4442,81 @@ namespace OpenSmash.Launcher
             return string.Join("\n\n", parts);
         }
 
-        void AskShadersIfNeeded()
+        ProcessStartInfo ShaderCommand()
         {
-            if (!_built || ShadersDone()) return;
-            // The shaders are always prepared, in the background at low priority (tools/shader_aot.py: the Vulkan
-            // renderer's first, then the graphics driver's pipelines, then Direct3D 11's; it pauses while the game
-            // runs and carries on where it stopped), so no first match compiles them: asking let a player answer
-            // "later" and play with every shader made at its first draw. OPENSMASH_SHADERS_AUTO=0: asked, as before.
-            if (Environment.GetEnvironmentVariable("OPENSMASH_SHADERS_AUTO") != "0")
+            var psi = new ProcessStartInfo
             {
-                StartShaders("low");
-                return;
-            }
-            _shaderPrompt = true;
-            _shaderPromptAt = Now;
-            Invalidate();
+                FileName = _pythonExe,
+                WorkingDirectory = _repo,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+            // Match GameFolder.StartGame. The game launched here uses display.ini.
+            psi.Environment.Remove("SSBU_RENDERER");
+            psi.Environment.Remove("SSBU_DISPLAY");
+            psi.ArgumentList.Add(Path.Combine(_repo, "tools", "shader_aot.py"));
+            return psi;
         }
 
-        bool ShadersDone()
+        // The script owns adapter selection, translator versions and readiness for both callers.
+        // Never run Vulkan initialization or scan the shader directory on the UI thread.
+        async Task<bool> ShadersDone(int check)
         {
-            string marker = Path.Combine(_repo, "dump", "shadercache", "complete.txt");
-            if (!File.Exists(marker)) return false;
-            // (ab5cd31e, 0.5.7: the header gone - an update that stopped half-way, or an antivirus - crashed the launcher
-            // here: the shaders count as still to prepare, and the update or a file check puts the header back)
-            string header;
-            try { header = File.ReadAllText(Path.Combine(_repo, "runtime", "gpu_shader_cache.h")); }
-            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { return false; }
-            var ver = Regex.Match(header, @"#define SHADER_CACHE_VERSION (\d+)");
-            if (!ver.Success) return false;
-            string text = File.ReadAllText(marker);
-            if (!text.Contains("version " + ver.Groups[1].Value)) return false;
-            // Vulkan draws from SPIR-V, which a Prepare Shaders run without ssbu_glslang.dll (every run before
-            // Vulkan was the default) did not make: without it each new shader and pipeline is made in play
-            // (a minute of waits in a first session). Nor did a run before the SPIR-V version went up (#330: 1001 to 1002):
-            // its files have the old names, so the warm start found 321 programs of 13,663 pipelines on an RTX 5060 and the
-            // first match made 300 pipelines in play (2026-11-16). The names must be this version's ("spirv g<version>.");
-            // a newer glslang's library part is not checked: the game makes those in play.
-            var spv = Regex.Match(header, @"#define SHADER_CACHE_SPV_VERSION \(SHADER_CACHE_VERSION \* 100 \+ (\d+)\)");
-            string want = spv.Success ? "\nspirv g" + (int.Parse(ver.Groups[1].Value) * 100 + int.Parse(spv.Groups[1].Value)) + "." : "\nspirv ";
-            // Auto may fall back from Vulkan to Direct3D 11 (no Vulkan device, or one that fails): its programs must be this
-            // DXBC revision's too (#567 raised it), so only an explicit Vulkan asks for the SPIR-V alone.
-            string renderer = RendererAsked();
-            if (renderer != "direct3d11" && File.Exists(Path.Combine(_repo, "build", "ssbu_glslang.dll")))
+            var psi = ShaderCommand();
+            psi.ArgumentList.Add("--status");
+            using var proc = Process.Start(psi) ?? throw new IOException("Cannot check shader status.");
+            var output = proc.StandardOutput.ReadToEndAsync();
+            var error = proc.StandardError.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+            if (proc.ExitCode != 0) throw new IOException((await error).Trim());
+            using var json = JsonDocument.Parse(await output);
+            if (check != _shaderCheck || IsDisposed || Disposing) return true;
+            var status = json.RootElement;
+            bool vk = status.GetProperty("backend").GetString() == "vulkan";
+            bool exact = status.GetProperty("exact").GetBoolean();
+            _shaderRenderer = vk ? (exact ? "VULKAN · EXACT-F16" : "VULKAN RENDERER")
+                : RendererAsked() == "direct3d11" ? "D3D11 RENDERER" : "D3D11 FALLBACK";
+            OpenSmash.Core.Updater.Log(_repo, $"Shaders · {_shaderRenderer} · {status.GetProperty("reason")} · {status.GetProperty("tag")}"
+                + (exact ? " · precise half conversion prevents black stages on AMD GPUs" : ""));
+            Invalidate();
+            return status.GetProperty("ready").GetBoolean() && !status.GetProperty("warm").GetBoolean();
+        }
+
+        async void AskShadersIfNeeded()
+        {
+            if (!_built || _shaderClearing) return;
+            int check = ++_shaderCheck;
+            _shaderRenderer = "";
+            _shaderPrompt = false;
+            try
             {
-                if (!text.Contains(want)) return false;
-                if (renderer == "vulkan") return true;
+                // An earlier queue can be for another GPU or renderer. Stop only our own process.
+                if (_shaderProc != null && !_shaderProc.HasExited)
+                {
+                    var previous = _shaderProc;
+                    previous.Kill(entireProcessTree: true);
+                    await previous.WaitForExitAsync();
+                }
+                if (check != _shaderCheck || IsDisposed || Disposing || await ShadersDone(check)) return;
+                if (Environment.GetEnvironmentVariable("OPENSMASH_SHADERS_AUTO") != "0")
+                {
+                    StartShaders("low");
+                    return;
+                }
+                _shaderPrompt = true;
+                _shaderPromptAt = Now;
+                Invalidate();
             }
-            var dxbc = Regex.Match(header, @"#define SHADER_CACHE_DXBC_VERSION \(SHADER_CACHE_VERSION \* 100 \+ (\d+)\)");
-            return !dxbc.Success || Regex.IsMatch(text, @"(?m)^dxbc v" + (int.Parse(ver.Groups[1].Value) * 100 + int.Parse(dxbc.Groups[1].Value)) + @"\r?$");
+            catch (Exception ex)
+            {
+                OpenSmash.Core.Updater.Log(_repo, "Shader check failed: " + ex.Message);
+            }
         }
 
         // (OPENSMASH_BUILD_STOPS_SHADERS: Updater.BuildStopsShaders) Prepare Shaders runs build\ssbu.exe with no window and
@@ -4498,21 +4539,8 @@ namespace OpenSmash.Launcher
             _shaderFrac = 0;
             _shaderDetail = "Listing shader files";
             _shaderEta = "";
-            var psi = new ProcessStartInfo
-            {
-                FileName = _pythonExe,
-                WorkingDirectory = _repo,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8,
-            };
-            psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
-            psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
-            psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
-            psi.ArgumentList.Add(Path.Combine(_repo, "tools", "shader_aot.py"));
+            var psi = ShaderCommand();
+            psi.ArgumentList.Add("--if-needed");
             psi.ArgumentList.Add("--priority");
             psi.ArgumentList.Add(priority);
             var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
@@ -4520,7 +4548,13 @@ namespace OpenSmash.Launcher
             proc.ErrorDataReceived += (_, e) => { if (e.Data != null) try { BeginInvoke(() => NoteShaderLine(e.Data)); } catch (InvalidOperationException) { } };
             proc.Exited += (_, _) =>
             {
-                try { BeginInvoke(() => { _shaderUi = false; Invalidate(); }); } catch (InvalidOperationException) { }
+                try { BeginInvoke(() =>
+                {
+                    if (_shaderProc != proc) return;
+                    if (proc.ExitCode != 0) OpenSmash.Core.Updater.Log(_repo, $"Shader preparation stopped ({proc.ExitCode})");
+                    _shaderUi = false;
+                    Invalidate();
+                }); } catch (InvalidOperationException) { }
             };
             try
             {
@@ -4540,6 +4574,17 @@ namespace OpenSmash.Launcher
 
         void NoteShaderLine(string line)
         {
+            if (line.StartsWith("[gfx] shader-backend ") && line.Contains("selected=direct3d11"))
+            {
+                _shaderRenderer = "D3D11 FALLBACK";
+                OpenSmash.Core.Updater.Log(_repo, line);
+            }
+            if (line.StartsWith("the graphics driver's pipelines: made now"))
+            {
+                _shaderDetail = "Preparing Vulkan pipelines";
+                _shaderFrac = 0;
+                _shaderEta = "";
+            }
             var files = Regex.Match(line, @"(listing|reading) shader files:\s*([\d,]+)\s+of\s+([\d,]+)", RegexOptions.IgnoreCase);
             if (files.Success
                 && double.TryParse(files.Groups[2].Value.Replace(",", ""), out double read)

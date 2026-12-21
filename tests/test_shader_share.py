@@ -172,13 +172,13 @@ class ByGameTests(unittest.TestCase):
             warm.assert_called_once()
             self.assertTrue(S.vulkan_ready(d, "g1002.0000000b"))
 
-    def test_not_shared_the_games_run_is_the_whole_one(self):
+    def test_game_never_compiles_dxbc_even_without_sharing_or_two_pass_mode(self):
         with mock.patch.dict(os.environ, dict(self.ENV, SSBU_SHADER_SHARE="0")), mock.patch.object(S, "LINUX", False), \
                 mock.patch.object(S, "SPIRV", "g1002.0000000b"):
-            self.assertFalse(S.vulkan_part_only())
+            self.assertTrue(S.vulkan_part_only())
         with mock.patch.dict(os.environ, dict(self.ENV, SSBU_SHADER_SPIRV_FIRST="0")), mock.patch.object(S, "LINUX", False), \
                 mock.patch.object(S, "SPIRV", "g1002.0000000b"):
-            self.assertFalse(S.vulkan_part_only())
+            self.assertTrue(S.vulkan_part_only())
         with mock.patch.dict(os.environ, self.ENV), mock.patch.object(S, "LINUX", False), mock.patch.object(S, "SPIRV", "g1002.0000000b"):
             self.assertTrue(S.vulkan_part_only())
 

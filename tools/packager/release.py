@@ -14,7 +14,7 @@ RULES = runpy.run_path(str(ROOT / ".github/scripts/check_no_game_data.py"))
 # versioned providers, dependency rules and NRO hashes used by lite_presets.
 SCRIPTS = {
     "tools/" + n for n in (
-        "skyline.py", "os_mods.py", "mods.py", "modcache.py", "game_dll.py", "runtime_fetch.py",
+        "skyline.py", "shader_aot.py", "os_mods.py", "mods.py", "modcache.py", "game_dll.py", "runtime_fetch.py",
         "install_opensmash.ps1", "modmanager/server.py", "modmanager/ui/app.js",
         "modmanager/ui/app.css", "modmanager/ui/index.html",
     )
