@@ -14,6 +14,7 @@ def main():
     private = commands.add_parser("portable", help="private test package with game data")
     public = commands.add_parser("release", help="game-free GitHub Release")
     commands.add_parser("audit").add_argument("folder", type=Path)
+    commands.add_parser("zip", help="fast hybrid ZIP64 archive of an existing portable folder").add_argument("folder", type=Path)
     for p in (private, public):
         p.add_argument("--version", required=True)
         p.add_argument("--channel", choices=("stable", "testing"), default="testing")
@@ -36,6 +37,9 @@ def main():
     if args.command == "audit":
         manifest = release.audit(args.folder.resolve())
         print("Verified Lite release", manifest["version"], sorted(manifest["assets"]))
+        return
+    if args.command == "zip":
+        print(core.archive_package(args.folder.resolve()))
         return
     if args.command == "release":
         folder = args.out or split.ROOT / "dist/releases" / args.version

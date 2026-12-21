@@ -147,6 +147,33 @@ class LiteShaders(unittest.TestCase):
             with self.assertRaises(ValueError):
                 portable_support.unpack_shader_seed(evil_dir)
 
+    def test_hybrid_archive_stores_incompressible_and_deflates_others(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "Lite-test"
+            files = {
+                "dump/modules/base-01006a800016e000.nca": b"NCA" * 64,
+                "dump/modules/romfs_patch.bin": b"PATCH" * 64,
+                "dump/shadercache/seed.tar.zst": b"ZSTD" * 64,
+                "build/ssbu_game.dll": b"DLLDATA" * 128,
+                "README.txt": b"hello opensmash " * 64,
+            }
+            for rel, content in files.items():
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+            archive = core.archive_package(root, log=lambda *_: None)
+            self.assertTrue(archive.is_file())
+            with zipfile.ZipFile(archive, "r") as zf:
+                for rel, content in files.items():
+                    arcname = f"{root.name}/{rel}"
+                    info = zf.getinfo(arcname)
+                    want = (zipfile.ZIP_STORED
+                            if rel.endswith((".nca", "romfs_patch.bin", ".zst"))
+                            else zipfile.ZIP_DEFLATED)
+                    self.assertEqual(info.compress_type, want, rel)
+                    self.assertEqual(zf.read(arcname), content, rel)
+
     @unittest.skipUnless(os.name == "nt", "Windows runtime")
     def test_native_match_index_and_frame_policy(self):
         import cc

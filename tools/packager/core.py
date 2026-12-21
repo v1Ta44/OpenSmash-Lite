@@ -25,6 +25,11 @@ from .portable_support import safe_file, sha256, sync_build_timestamps, verify
 
 GIB = 1024 ** 3
 SHADER_SEED_TARGET = 'dump/shadercache/seed.tar.zst'
+INCOMPRESSIBLE_SUFFIXES = {
+    '.nca', '.zst', '.zip', '.7z', '.gz', '.xz', '.bz2',
+    '.png', '.jpg', '.jpeg', '.webp', '.ogg', '.mp4', '.webm',
+}
+INCOMPRESSIBLE_NAMES = {'romfs_patch.bin'}
 UTF8_SITE = ('import sys\n'
              'for stream in (sys.stdout, sys.stderr):\n'
              '    if stream is not None and hasattr(stream, "reconfigure"):\n'
@@ -869,18 +874,59 @@ def atomic_json(path, value):
     os.replace(temp, path)
 
 
+def _archive_compress_type(path: Path) -> int:
+    if path.suffix.lower() in INCOMPRESSIBLE_SUFFIXES or path.name.lower() in INCOMPRESSIBLE_NAMES:
+        return zipfile.ZIP_STORED
+    return zipfile.ZIP_DEFLATED
+
+
 def archive_package(output, log=print):
+    output = Path(output)
+    if not output.is_dir():
+        raise PackError('Folder does not exist: ' + str(output))
     archive = output.with_suffix(output.suffix + '.zip')
     if archive.exists():
         raise PackError('Archive already exists: ' + str(archive))
     temporary = archive.with_name(archive.name + '.partial')
-    log('Creating ZIP64 archive: ' + str(archive))
-    with zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=1, allowZip64=True) as handle:
-        for base, dirs, files in os.walk(output):
-            for name in sorted(files):
-                path = Path(base) / name
-                handle.write(path, (Path(output.name) / path.relative_to(output)).as_posix())
-    os.replace(temporary, archive)
+    entries = []
+    total_bytes = 0
+    for base, dirs, files in os.walk(output):
+        dirs.sort()
+        for name in sorted(files):
+            path = Path(base) / name
+            if path.is_file() and not path.is_symlink():
+                size = path.stat().st_size
+                entries.append((path, size))
+                total_bytes += size
+    started = time.monotonic()
+    last_log = started
+    done_bytes = 0
+    stored_bytes = 0
+    deflated_bytes = 0
+    log('Creating hybrid ZIP64 archive: ' + str(archive))
+    try:
+        with zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=1, allowZip64=True) as handle:
+            for path, size in entries:
+                ctype = _archive_compress_type(path)
+                arcname = (Path(output.name) / path.relative_to(output)).as_posix()
+                level = None if ctype == zipfile.ZIP_STORED else 1
+                handle.write(path, arcname, compress_type=ctype, compresslevel=level)
+                done_bytes += size
+                if ctype == zipfile.ZIP_STORED:
+                    stored_bytes += size
+                else:
+                    deflated_bytes += size
+                now = time.monotonic()
+                if now - last_log >= 15:
+                    last_log = now
+                    log(f'Archive {done_bytes / GIB:.2f}/{total_bytes / GIB:.2f} GiB: {arcname}')
+        os.replace(temporary, archive)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    elapsed = max(0.0, time.monotonic() - started)
+    log(f'Archive ready: {archive} ({archive.stat().st_size / GIB:.2f} GiB, '
+        f'stored {stored_bytes / GIB:.2f} GiB / deflated {deflated_bytes / GIB:.2f} GiB in {elapsed:.0f}s)')
     return archive
 
 
