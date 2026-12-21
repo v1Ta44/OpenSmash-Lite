@@ -1,0 +1,1336 @@
+{
+  "schema": 1,
+  "upstream_remote": "upstream",
+  "upstream_url": "https://github.com/OpenSmash-Ultimate/OpenSmash-Ultimate.git",
+  "upstream_branch": "main",
+  "base_commit": "066ca1eab82fee855b9a39bf1953fac5e18906a6",
+  "base_tag": "v0.5.9",
+  "base_date": "2026-12-11",
+  "audited_commit": "8bf99afdf689aabbf8f2edef0643b0676fd99ae7",
+  "audited_tag": "v0.6.3",
+  "audited_date": "2026-12-18",
+  "lite_head_at_baseline": "cf7462c403394ac018a7b66b2256a4ff9c01158a",
+  "recorded_at": "2026-12-21",
+  "git_tag": "upstream-sync/v0.6.3",
+  "policy": {
+    "keep_online_core": true,
+    "online_default": "off",
+    "yuzu_forces_rb_zero": true,
+    "preserve_zero_relink_mod_pipeline": true,
+    "stripped_non_online_ecosystem": [
+      "Discord/RPC",
+      "NEWS & in-game news popup",
+      "HDR mode/store/workspace",
+      "Mastery/Elite Smash/Competitive/Ranked UI",
+      "Community online-count polling",
+      "Upstream forced updater & PLAY page redesign"
+    ]
+  },
+  "backport_commits": [
+    {
+      "sha": "c7380a04efe6201aa78cc6592ffa69a86cffc868",
+      "short": "c7380a04",
+      "summary": "GPU/稳定性/120fps/SIMD/inline hook/Windows 文件检查与响应文件修复（含 da4a6dc9 等待标注）"
+    },
+    {
+      "sha": "f9343539b4ccba94e0b6810622f5ed571303cc70",
+      "short": "f9343539",
+      "summary": "ARCropolis 只读 arc: 文件系统、rt_hook_route、保留 ssbu_game.dll、旧 Smashline 1.x 检测"
+    },
+    {
+      "sha": "04255862ca3d4d080acb9d719dc511354c2de6eb",
+      "short": "04255862",
+      "summary": "对局正常结束断线误报修复（da4a6dc9/c1929eb5/67b17ce2）与中继拒绝日志限频（db7f0d65）"
+    }
+  ],
+  "protected_paths": [
+    "runtime/net_yuzu.c",
+    "runtime/net_yuzu_wire.c",
+    "runtime/net_native_arena.c",
+    "runtime/net_native_arena.h",
+    "runtime/net_results_auth.c",
+    "runtime/net_results_auth.h",
+    "runtime/gpu_menu.c",
+    "OpenSmash.Core/YuzuRoom.cs",
+    "OpenSmash.Core/PortableUpdate.cs",
+    "OpenSmash.Launcher/YuzuRoomForm.cs",
+    "OpenSmash.Launcher/LauncherForm.Yuzu.cs",
+    "tools/packager/",
+    "tools/lite_presets.py",
+    "tools/skyline.py",
+    "tools/mods.py"
+  ],
+  "stripped_paths": [
+    "runtime/net_discord*",
+    "runtime/macos/discord.c",
+    "runtime/gpu_news*",
+    "runtime/hle_mastery_*",
+    "runtime/hle_online_elite.c",
+    "OpenSmash.Launcher/Discord*",
+    "OpenSmash.Launcher/LauncherForm.Community.cs",
+    "OpenSmash.Launcher/LauncherForm.Competitive.cs",
+    "OpenSmash.Launcher/LauncherForm.Discord.cs",
+    "OpenSmash.Launcher/LauncherForm.Hdr*",
+    "OpenSmash.Launcher/LauncherForm.Notices.cs",
+    "OpenSmash.Launcher/LauncherForm.ForcedUpdate.cs",
+    "OpenSmash.Core/NewsExport.cs",
+    "OpenSmash.Core/Notices.cs",
+    "OpenSmash.Core/HdrQueue.cs",
+    "notices/",
+    "tools/discord_fetch.py",
+    "tools/hdr*",
+    "tools/arc_workspace.py",
+    "tools/online_files.py"
+  ],
+  "commits": {
+    "562ba36df4d43db12200affe0ad852913c50da70": {
+      "short": "562ba36d",
+      "release": "v0.6.0",
+      "date": "2026-12-14",
+      "subject": "HDR Quickplay on HDR's own lobby code, set and taken back by HDR mode",
+      "status": "skipped",
+      "category": "hdr",
+      "note": "HDR Quickplay 专属大厅码"
+    },
+    "da3d7f7d1efd17a802fbf99d0b73fc0515728081": {
+      "short": "da3d7f7d",
+      "release": "v0.6.0",
+      "date": "2026-12-14",
+      "subject": "Launcher: Auto is the only input delay (SSBU Arena's input delay row removed)",
+      "status": "skipped",
+      "category": "mastery-ranked",
+      "note": "SSBU Arena 输入延迟行移除（仅 Auto）；Lite 不走上游 Arena UI"
+    },
+    "4df38b9267f3003510f1e937ad0a1e5340367d4b": {
+      "short": "4df38b92",
+      "release": "v0.6.0",
+      "date": "2026-12-14",
+      "subject": "Lifter: halving adds and sqdmulh (ARCropolis's mod manager crashed on its previews)",
+      "status": "backported",
+      "category": "recompiler",
+      "local_commits": [
+        "c7380a04"
+      ],
+      "note": "补齐 shadd/uhadd/sqdmulh 等 SIMD 指令（ARCropolis 预览）"
+    },
+    "8ad123fa7b46e2be6052d55735a9c65b144993db": {
+      "short": "8ad123fa",
+      "release": "v0.6.0",
+      "date": "2026-12-14",
+      "subject": "Rollback: Auto input delay v5, the same rule as SSBU Arena's",
+      "status": "deferred",
+      "category": "rollback",
+      "note": "原生 rollback Auto 输入延迟 v5（2-7 帧动态）；仅用于原生回滚，Yuzu 模式须保持关闭"
+    },
+    "3aa0b35c627b323159474e2d850c41807140527c": {
+      "short": "3aa0b35c",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Desktop parity test: skip the renumbered section eyebrow and the raised versions line",
+      "status": "skipped",
+      "category": "tests-ci",
+      "note": "上游桌面 UI 对齐测试调整"
+    },
+    "912ccedf9a3371f25659e46084bd389d8e6c29e3": {
+      "short": "912ccedf",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "HDR replace: the copy from before (<name>.hdr-old) is never a mod; the MODS status puts a stopped replace right first",
+      "status": "skipped",
+      "category": "hdr",
+      "note": "HDR 替换备份目录过滤"
+    },
+    "c854641ccc4988387da363a2c32e54418cd8b823": {
+      "short": "c854641c",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Game not rebuilt: the message window drawn in the launcher's look",
+      "status": "skipped",
+      "category": "updater",
+      "note": "未重编译提示窗口换肤"
+    },
+    "ec2c224e3957a06ab35a371753a8d52823cff448": {
+      "short": "ec2c224e",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "HDR: a stopped install or update never leaves HDR half replaced; the card offers REPAIR",
+      "status": "skipped",
+      "category": "hdr",
+      "note": "HDR 安装中断修复与 REPAIR 按钮"
+    },
+    "184007701dc0d2c3478dfa67c2fb85371b41f078": {
+      "short": "18400770",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "PROFILE: a shorter ranked line, so it fits whole at 1280x720",
+      "status": "skipped",
+      "category": "mastery-ranked",
+      "note": "PROFILE 页面排位文案缩短；Lite M2-B 已移除"
+    },
+    "41ad8141758ad050a1fc7a704229a2893121f9e6": {
+      "short": "41ad8141",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "tests: room UI check without the home's button list (0.6.0 PLAY page)",
+      "status": "skipped",
+      "category": "tests-ci",
+      "note": "上游 PLAY 页房间 UI 测试调整"
+    },
+    "f753f12e23108273dd7b3fe79f723655bee00676": {
+      "short": "f753f12e",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Game not rebuilt: the message in a window owned by the launcher, and the PLAY strip says why it waits",
+      "status": "skipped",
+      "category": "updater",
+      "note": "游戏未重编译提示窗口"
+    },
+    "1bdd454570dd55b310e4a3a3c9f2bb1ec0607833": {
+      "short": "1bdd4545",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "MODS: ARCropolis code patches show the setting, not the last start's state",
+      "status": "deferred",
+      "category": "mod-pipeline",
+      "note": "MODS 页面 ARCropolis 代码补丁显示设置值而非上次启动状态（os_mods.py）"
+    },
+    "dc742403d93d18e57186d12d636c748161c7a06c": {
+      "short": "dc742403",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "HDR card: the version as HDR's own label (v0.50.12-beta), as the game's title shows it",
+      "status": "skipped",
+      "category": "hdr",
+      "note": "HDR 卡片版本标签显示"
+    },
+    "aefd90e1bad76aa3044d4525279a9452959db7a0": {
+      "short": "aefd90e1",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Section numbers in the top bar's order; the preset line only while its set is on; Update tab spacing",
+      "status": "skipped",
+      "category": "launcher-ui",
+      "note": "顶栏章节编号与 Update 选项卡间距"
+    },
+    "ac46e593629849292c567622cb06c1d5121813ca": {
+      "short": "ac46e593",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "PROFILE: ranked is per fighter (rating and tier each), the line shrinks to fit",
+      "status": "skipped",
+      "category": "mastery-ranked",
+      "note": "PROFILE 页面按斗士排位展示；Lite M2-B 已移除"
+    },
+    "81a1122423f7a2db2fe3a5eda52ceda376894ce3": {
+      "short": "81a11224",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Linux (#737): the quit notice's test exit without TerminateProcess",
+      "status": "deferred",
+      "category": "linux",
+      "note": "Linux 退出提示测试不调用 TerminateProcess（hle_rb_core.c）"
+    },
+    "63c5ae30418c55409e88b175ee2ab71eb7c22d19": {
+      "short": "63c5ae30",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "MODS > PRESETS: a title several mods share gets its folder beside it",
+      "status": "skipped",
+      "category": "launcher-ui",
+      "note": "MODS > PRESETS 重名标题显示文件夹；随上游预设 UI 跳过"
+    },
+    "de52966bb68a086328ab97af6559cf0c15fbb154": {
+      "short": "de52966b",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "PLAY: a start's line (LEAVING HDR, PLAY WITHOUT MODS, STARTING THE GAME) over the background shaders' line",
+      "status": "skipped",
+      "category": "launcher-ui",
+      "note": "PLAY 页启动状态文案覆盖着色器行"
+    },
+    "8edc2b70ef9823cdd13c0c13ef39095d93f1ab26": {
+      "short": "8edc2b70",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Vanilla start: drop a pending mods apply; Save tab: a checkbox row's line runs to its box",
+      "status": "deferred",
+      "category": "mod-pipeline",
+      "note": "原版启动时丢弃挂起的 mods apply（mods.py）"
+    },
+    "8eb61bb3bbedb3f02ea034ed4916a6982565d503": {
+      "short": "8eb61bb3",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Settings > Save: Complete save and Unlock all fighters as checkboxes, each with its line",
+      "status": "deferred",
+      "category": "save-unlock",
+      "note": "设置页 Complete save / Unlock all fighters 复选框布局（依赖 CompleteSave.cs）"
+    },
+    "3acaf46ff39dee3d389a6abaab1041a16dbd86b8": {
+      "short": "3acaf46f",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Settings > Save: \"Unlock all fighters\" (on by default), also with the complete save off",
+      "status": "deferred",
+      "category": "save-unlock",
+      "note": "设置页独立 Unlock all fighters 默认开开关（依赖 CompleteSave.cs）"
+    },
+    "baefb3e2cb1f44c97710cd62e4f2a4d6c1a5741c": {
+      "short": "baefb3e2",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "News: the feed's about text matches the NEWS page and the game's popup",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "8e3fb67f88ddab70f027ea3887f6ef3e573cd138": {
+      "short": "8e3fb67f",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "News: first post, Ranked 1v1 is on SSBU Arena (picture 1920x1080)",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "9f472dcbae0ca73373028a98d816fd4d10d3b6bb": {
+      "short": "9f472dcb",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Notices: describe the news as it works now (NEWS page dot, the game's start popup)",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "e4da70b171d3d9083cdcf0c0a735521cf2df1c79": {
+      "short": "e4da70b1",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "news: the NEWS page's Open SSBU Arena flashes the Ranked card too",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "ab369b717ccbad0a0efab9bd41a4e7e2f625a25c": {
+      "short": "ab369b71",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Update: never back to an older version (a launcher newer than the latest release)",
+      "status": "skipped",
+      "category": "updater",
+      "note": "上游 Updater 禁止降级；Lite 已重写便携更新链路"
+    },
+    "1636584a2a90a5f9b44cbd77b3a6ac1aadcb32ec": {
+      "short": "1636584a",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Launcher: the HDR card shows v0.50.12, not vv0.50.12 (HDR's real version has its v; the stub's had none)",
+      "status": "skipped",
+      "category": "hdr",
+      "note": "HDR 卡片版本显示 vv 前缀修复"
+    },
+    "789b5f8509cbd1ad1df0d586de4b4c8632309a6e": {
+      "short": "789b5f85",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Unlock All Fighters: complete save's milestone offsets, nothing written before the table",
+      "status": "deferred",
+      "category": "save-unlock",
+      "note": "修复 tools/unlock_all.py 与 Unlock-All-Fighters.ps1 的里程碑偏移错误（Lite 保留该工具）"
+    },
+    "90704f5d81da35adf22c3b7749369d7ad25a4ae9": {
+      "short": "90704f5d",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "docs: complete save, what the game still shows once (DLC fighters one screen each, one spirit on a new save)",
+      "status": "deferred",
+      "category": "save-unlock",
+      "note": "Complete save 文档补充（依赖 CompleteSave.cs）"
+    },
+    "53362979af0a4ec72fc68e8f7bf780af061f3277": {
+      "short": "53362979",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Complete save: the \"Spirit Board with up to 4 players\" notice marked as shown (+0x328 bit 4)",
+      "status": "deferred",
+      "category": "save-unlock",
+      "note": "Complete save 标记 Spirit Board 4 人提示已读（依赖 CompleteSave.cs）"
+    },
+    "716050bacaf7c2a2c61832ded64e9a32b12c3adf": {
+      "short": "716050ba",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Build plugins on Windows: keep the game library (--game-dll)",
+      "status": "backported",
+      "category": "mod-pipeline",
+      "local_commits": [
+        "f9343539"
+      ],
+      "note": "Windows 构建插件时保留 ssbu_game.dll"
+    },
+    "6521d37aa6c2422ff87fb5442bc18e0f1e31a28b": {
+      "short": "6521d37a",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "HDR: pin the stable v0.50.12 release (HDR-Releases)",
+      "status": "skipped",
+      "category": "hdr",
+      "note": "HDR 锁定 v0.50.12 稳定版"
+    },
+    "5ec3cecb4557165c6110d7713167bade283b2648": {
+      "short": "5ec3cecb",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Launcher: players online on PLAY, 5-minute polls, nothing of the old pages lost",
+      "status": "skipped",
+      "category": "launcher-ui",
+      "note": "PLAY 页在线人数 5 分钟轮询；Lite M2-B 已移除社区轮询"
+    },
+    "278bc6c47bf1edb08dd2283b684e934ae5f213be": {
+      "short": "278bc6c4",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Launcher: the HDR install builds HDR's plugins into the game too",
+      "status": "skipped",
+      "category": "hdr",
+      "note": "HDR 安装自动编译插件进主程序"
+    },
+    "7999fdc9c7aa6c1ced9b3208d50ec21ddfda8a38": {
+      "short": "7999fdc9",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Complete save (0.6.0): everything unlocked and already shown before each start, so the game announces nothing",
+      "status": "deferred",
+      "category": "save-unlock",
+      "note": "Complete save 全解锁并跳过首次弹窗提示（Lite 暂未引入 CompleteSave.cs）"
+    },
+    "b4689520d1980d042feb938883325387f808d4c7": {
+      "short": "b4689520",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Launcher PLAY page: a red focus ring, the preset's line first, a fuller Ranked panel",
+      "status": "skipped",
+      "category": "launcher-ui",
+      "note": "PLAY 页焦点环与 Ranked 面板"
+    },
+    "c2497c117a139463d0619cebd0bd393e666ec42b": {
+      "short": "c2497c11",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Launcher: the PLAY page (Ranked panel, Vanilla / Modded / HDR cards) and launch presets",
+      "status": "skipped",
+      "category": "launcher-ui",
+      "note": "上游 PLAY 页重排与启动预设；Lite 走独立简化启动器路线"
+    },
+    "3aabfe043b7cf20f344da8dcd77c65f91850a7d2": {
+      "short": "3aabfe04",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Launcher: HDR as the PLAY page's card (API), every other start leaves HDR's workspace",
+      "status": "skipped",
+      "category": "hdr",
+      "note": "HDR PLAY 卡片与工作区退出"
+    },
+    "dd3bd8e58b426b5294e1524c60558b676b69d747": {
+      "short": "dd3bd8e5",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "HDR: the version pinned in tools/hdr_pin.json, and HDR mode's first start without ARCropolis settings",
+      "status": "skipped",
+      "category": "hdr",
+      "note": "HDR 版本锁定 tools/hdr_pin.json 与首次启动配置"
+    },
+    "58ccab9109534da0877286d638f3e0cb893fbadb": {
+      "short": "58ccab91",
+      "release": "v0.6.0",
+      "date": "2026-12-13",
+      "subject": "Tests: the menu and overlay harnesses build with #792's in-game news",
+      "status": "skipped",
+      "category": "tests-ci",
+      "note": "新闻测试夹具编译修复"
+    },
+    "6bff17a07831e914afafbc1f2624e6f5074718e0": {
+      "short": "6bff17a0",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "news tab: hide by the menu camera's top pose, incl. the Vault and quick title returns",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "e479df1cce558bfa6ea47e51dce8d3dca029510c": {
+      "short": "e479df1c",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "news: hide the NEWS tab and bar in main-menu sub-screens",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "ef557e369aae32df1ec25b89d1d8ccf5a507af1f": {
+      "short": "ef557e36",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "news: re-entry wait, soft slanted edges, dithered card fade, bar 920",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "ba809d7ff6d6b3b4d7aadaf48b3eaf8af79619c9": {
+      "short": "ba809d7f",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "news: heading just NEWS, shorter tips bar, tab slides in on main-menu entry",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "ff31a728f0814da32273d9bf86ca8f37d2df9d07": {
+      "short": "ff31a728",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "News game side: Rocket League buttons, top tab with launcher word pictures, pictures over shapes (WIP: D3D11 half tested, Vulkan not)",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "0ed4dbb7b3e8505f6c984bc5bb95008ba7c88631": {
+      "short": "0ed4dbb7",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "News cards without buttons: launcher saves button words, page number, NEWS and pad letters as small pictures (WIP: game side not ported yet)",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "bbbf0ff51836dc03896cad2f942656251afddc61": {
+      "short": "bbbf0ff5",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "News window: by-hand slide is a drawer, the NEWS tab rides its leading edge in and out",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "4db47ffeddad018833b99546918113d27c1126b8": {
+      "short": "4db47ffe",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "News window: tab stays through the close, Y opens by sliding in from the left",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "e2f0032240424ba9bd49ee9fc46a47077334c477": {
+      "short": "e2f00322",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "NEWS popup: spatial button navigation, keyboard glyph and Y, Y/pad diagnostics",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "34b9699ef2778a8fa710c66efa2df0459e4ab459": {
+      "short": "34b9699e",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "News: Y on the main menu reopens it; a NEWS tab on the left edge, its light until the player opens it",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "fc1222b0b727f0f97f2fd02a73cdfce2db44bab5": {
+      "short": "fc1222b0",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "In-game news: the popup opens with Close chosen (mashing A past it no longer opens the post's page)",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "b44f4b0e2dca6b65f5e5a0718c152b1db5df9e8f": {
+      "short": "b44f4b0e",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "Vulkan: the news card goes away after Close when nothing else is on the overlay",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "7fce892e38c1cbf5898fc350781e8e3dd7441389": {
+      "short": "7fce892e",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "News: closing during the fade-in no longer flashes the card",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "b8b583a47c494a1b813bd4906302cd735c00666d": {
+      "short": "b8b583a4",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "News: ignore button positions that are not finite numbers",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "f5cd4e1a82c0f8c6a275f41347bed19b97bc4038": {
+      "short": "f5cd4e1a",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "News: wait for the title screen to be left only on a real scene name",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "e81cd10e9dfdf285487734e85343177f6dd502db": {
+      "short": "e81cd10e",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "Vulkan: keep drawing the news card after the fade ends",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "32a47365b27bfeb8fc42b0849de65d6baafc3e80": {
+      "short": "32a47365",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "News card: opaque to its edge pixels (the smoothed background fill left the top row and left column half see-through)",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "51a96f64cc36d7f999c1de3ecafcb3df09477b19": {
+      "short": "51a96f64",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "In-game news: the chosen button white with dark letters, the others outlined (no outline box)",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "647c514f320d8927e861b46be4b611c3c8868315": {
+      "short": "647c514f",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "In-game news: opaque, and Close fades the window to black, then the black to the game",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "5fe52382a9af703c9d078b84a5c083d30d6055b2": {
+      "short": "5fe52382",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "News card: sized for the largest monitor (the launcher on a small one made a small card)",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "e5e5a9e1197138895c20c2c114c0d0473d7bdf5e": {
+      "short": "e5e5a9e1",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "In-game news: popup comes as the title screen is left, fading in from black; white outline on the chosen button; card at the monitor's size",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "eeefc956b62ef519dfc0b861ee802ac8c9b77099": {
+      "short": "eeefc956",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "In-game news: full-screen popup in the launcher's NEWS look",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "36e3037f7bfbbc4e96b6ec6ca22819db47a140fd": {
+      "short": "36e3037f",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "In-game news: no launcher fallback start (one started here stops on the other launcher's mutex)",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "bac40261d8d2c76fea368d1adee4ee09144bffc8": {
+      "short": "bac40261",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "News popup review fixes: skip when input is scripted, launcher fallback, main-menu wait log, picture minimum, dead shop code",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "7f4023d1fffab4e745233c4bf2616b461de89d32": {
+      "short": "7f4023d1",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "In-game news: no key help line in the popup (the arrows pick a button, they move nothing)",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "ac873f8cac121dcfe7e2aec5a1dd56192f0e7579": {
+      "short": "ac873f8c",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "In-game news: the start popup comes when the main menu is first up; the shop button no longer opens it",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "789d4a495a541538559a2a6db1bb828231fc01a3": {
+      "short": "789d4a49",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "In-game news: buttons with keys and pointer; the post's button asks the launcher for Ranked",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "1dfb832acbafcefff09fb18218490a9c65e36908": {
+      "short": "1dfb832a",
+      "release": "v0.6.0",
+      "date": "2026-12-11",
+      "subject": "Launcher: write the news for the game (build/work/news)",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "3b2bc20d699fa293d8781f83fa815c86b65e9f6c": {
+      "short": "3b2bc20d",
+      "release": "v0.6.0",
+      "date": "2026-12-11",
+      "subject": "In-game news: the shop button and a start popup show the launcher's posts over the game",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "8ee94d74f7fa9cb6863e545c6eab9f1df38a8323": {
+      "short": "8ee94d74",
+      "release": "v0.6.0",
+      "date": "2026-12-11",
+      "subject": "Launcher pad: review fixes",
+      "status": "skipped",
+      "category": "launcher-ui",
+      "note": "启动器手柄导航修复"
+    },
+    "5844a7ac16c4895c0afed74ad53761fb32cba33c": {
+      "short": "5844a7ac",
+      "release": "v0.6.0",
+      "date": "2026-12-11",
+      "subject": "Launcher: NEWS as a header page; a controller drives the launcher",
+      "status": "skipped",
+      "category": "launcher-ui",
+      "note": "NEWS 页与启动器手柄导航；Lite M2-B 已移除新闻页"
+    },
+    "04de1612d50fd99523cd3b9b0574459acd3a683f": {
+      "short": "04de1612",
+      "release": "v0.6.0",
+      "date": "2026-12-11",
+      "subject": "Launcher: a news page (NEWS tab on the home page) in place of the notice popup",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "c7178b3432e983ba42c7e68a0a6b1c6262a987dc": {
+      "short": "c7178b34",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "Start screen: close for the new launcher even when Close() does nothing",
+      "status": "skipped",
+      "category": "updater",
+      "note": "强更切换时关闭旧启动画面"
+    },
+    "280cbb5a17b28f91bf313915e074951124a42e66": {
+      "short": "280cbb5a",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "Forced update at the launcher's start, as SSBU Arena's start window",
+      "status": "skipped",
+      "category": "updater",
+      "note": "启动器强更弹窗；Lite 改为 GitHub Releases 便携更新器"
+    },
+    "7ae2b0e2e8dc12a5c32113f5aaedb3b339847ab3": {
+      "short": "7ae2b0e2",
+      "release": "v0.6.0",
+      "date": "2026-12-12",
+      "subject": "linux/win32.c: keep the vectored handler list's tail when the first handler is added with first=1",
+      "status": "deferred",
+      "category": "linux",
+      "note": "linux/win32.c 向量异常链表 tail 指针修复"
+    },
+    "eb8693d683253845228020b5d10ddb757e999307": {
+      "short": "eb8693d6",
+      "release": "v0.6.0",
+      "date": "2026-12-11",
+      "subject": "Launcher: the recompile message says about 10 minutes, as measured",
+      "status": "skipped",
+      "category": "updater",
+      "note": "重编译文案改为约 10 分钟"
+    },
+    "7ccfe6a3bc0b195ae12a6dc7f3f87c3a21f3258f": {
+      "short": "7ccfe6a3",
+      "release": "v0.6.0",
+      "date": "2026-12-11",
+      "subject": "Launcher: the build after an update keeps its time left and says when it recompiles the game",
+      "status": "skipped",
+      "category": "updater",
+      "note": "更新后构建剩余时间估算"
+    },
+    "dfef5978a4728b6f2675e1018025803ae986e2a3": {
+      "short": "dfef5978",
+      "release": "v0.6.0",
+      "date": "2026-12-11",
+      "subject": "Results tag: the player's slot from x8, not x20; points asked at a game-netcode match's end",
+      "status": "skipped",
+      "category": "mastery-ranked",
+      "note": "mastery 标签槽位寄存器修复；Lite 已移除对应文件"
+    },
+    "261b6d648bc50740b6906bdd05160fe8fcdc3758": {
+      "short": "261b6d64",
+      "release": "v0.6.0",
+      "date": "2026-12-11",
+      "subject": "Update: replace 0.5.8's installer too before an update (tests\\ antivirus)",
+      "status": "skipped",
+      "category": "updater",
+      "note": "替换旧版 0.5.8 安装脚本防误报"
+    },
+    "f8eebf7c60c11b8f8be1c3882889e77f9324e2bd": {
+      "short": "f8eebf7c",
+      "release": "v0.6.0",
+      "date": "2026-12-11",
+      "subject": "Docs: the Online select's GSP panel shows mastery points (SSBU_MASTERY_PANEL)",
+      "status": "skipped",
+      "category": "mastery-ranked",
+      "note": "mastery 面板文档"
+    },
+    "466fd010e704e36061fc316719d5ad39c20053b9": {
+      "short": "466fd010",
+      "release": "v0.6.0",
+      "date": "2026-12-11",
+      "subject": "Online select: the GSP panel shows the fighter's mastery points; results tags never go down",
+      "status": "skipped",
+      "category": "mastery-ranked",
+      "note": "在线选人 GSP 面板显示 mastery；Lite 已移除 hle_mastery_panel.c"
+    },
+    "2fdce749143e18ee333777e148ecc6a223cd5f03": {
+      "short": "2fdce749",
+      "release": "v0.6.0",
+      "date": "2026-12-11",
+      "subject": "Update: compiler check works in folders with non-ASCII letters",
+      "status": "partial",
+      "category": "windows-build",
+      "local_commits": [
+        "c7380a04"
+      ],
+      "note": "已取响应文件非 ASCII 路径修复（cc.py/codec_libs.py/vkd3d_lib.py）；未取安装器与更新软检查"
+    },
+    "93f338e35c36f96f9a1c653256cf2b583e9dca9f": {
+      "short": "93f338e3",
+      "release": "v0.6.0",
+      "date": "2026-12-09",
+      "subject": "Mastery tag: its numbers in net_mastery_tag.c, so every build compiles them",
+      "status": "skipped",
+      "category": "mastery-ranked",
+      "note": "mastery 标签数字拆分到 net_mastery_tag.c；同上"
+    },
+    "67753f2de4fad37aba0aba3625270eadf2caa30c": {
+      "short": "67753f2d",
+      "release": "v0.6.0",
+      "date": "2026-12-09",
+      "subject": "Online results: the GSP tag shows the fighter's mastery points",
+      "status": "skipped",
+      "category": "mastery-ranked",
+      "note": "战果 GSP 标签显示 mastery 分数；Lite 已移除 hle_mastery_tag.c"
+    },
+    "f45f8e454afc4408f80629d5eea877de786fbfbb": {
+      "short": "f45f8e45",
+      "release": "v0.6.0",
+      "date": "2026-12-09",
+      "subject": "Online: Elite Smash off - no badge, popup, button or Elite matchmaking",
+      "status": "skipped",
+      "category": "mastery-ranked",
+      "note": "Elite Smash 关闭逻辑；Lite M2-B 已移除排位/社区生态"
+    },
+    "fdcd31176c7f13828c148b695de2916c5aad0471": {
+      "short": "fdcd3117",
+      "release": "v0.6.0",
+      "date": "2026-12-07",
+      "subject": "HDR's online pop-up: the earlier version's mark found with Windows line ends too",
+      "status": "skipped",
+      "category": "hdr",
+      "note": "HDR 联机弹窗 CRLF 匹配修复"
+    },
+    "393a3ca530786ac2c76583f3c3bcc7d3c41ec28e": {
+      "short": "393a3ca5",
+      "release": "v0.6.0",
+      "date": "2026-12-06",
+      "subject": "Launcher: HDR (HewDraw Remix) as a checkbox in Settings > Mods",
+      "status": "skipped",
+      "category": "hdr",
+      "note": "HDR 独立模式与设置页复选框；Lite 不整套接入 HDR"
+    },
+    "ea1dd1b5aafd32d09617880cf69590e86febb762": {
+      "short": "ea1dd1b5",
+      "release": "v0.6.0",
+      "date": "2026-12-06",
+      "subject": "Fix HDR motion patch loading",
+      "status": "partial",
+      "category": "mod-pipeline",
+      "local_commits": [
+        "f9343539"
+      ],
+      "note": "已取只读 arc: 文件系统适配、rt_hook_route 及测试；未引入 HDR"
+    },
+    "5b2865a3037794532dd0aeb100106440ae8e0764": {
+      "short": "5b2865a3",
+      "release": "v0.6.0",
+      "date": "2026-12-06",
+      "subject": "Skyline inline hooks: room for HewDraw Remix's ~600, and a full table says so",
+      "status": "backported",
+      "category": "mod-pipeline",
+      "local_commits": [
+        "c7380a04"
+      ],
+      "note": "Skyline inline hook 表扩至 4096 并在满表时报错"
+    },
+    "c536a2a2c9b48a93874df92479403c17e9b1e149": {
+      "short": "c536a2a2",
+      "release": "v0.6.0",
+      "date": "2026-12-05",
+      "subject": "Keep rollback off on macOS, and expect its row on Linux",
+      "status": "skipped",
+      "category": "linux",
+      "note": "macOS 关闭回滚并在 Linux 展示该行；随 Linux rollback 跳过"
+    },
+    "7ebb2d46a1df7fac094c2e3274a258f65686b585": {
+      "short": "7ebb2d46",
+      "release": "v0.6.0",
+      "date": "2026-12-05",
+      "subject": "Linux rollback netplay: port the platform layer and wire it into Online",
+      "status": "skipped",
+      "category": "linux",
+      "note": "Linux rollback 平台层移植；上游 0.6.1 又默认关闭"
+    },
+    "26dc8bd7b91e3108b6670ca006500de974369643": {
+      "short": "26dc8bd7",
+      "release": "v0.6.1",
+      "date": "2026-12-14",
+      "subject": "Release 0.6.1: game_build runtime (no recompile of the game)",
+      "status": "skipped",
+      "category": "tests-ci",
+      "note": "0.6.1 发布 game_build.txt 标记"
+    },
+    "b91dbce5e423e996955f7926479f6fdb51c1bd4a": {
+      "short": "b91dbce5",
+      "release": "v0.6.1",
+      "date": "2026-12-14",
+      "subject": "Updater: a fresh deps\\update-<n> when an earlier update's folder is stuck",
+      "status": "skipped",
+      "category": "updater",
+      "note": "上游更新目录占用换新 deps/update-<n>"
+    },
+    "3101ab0fbbf941f96b869cfa49eb19eba6f4a2c8": {
+      "short": "3101ab0f",
+      "release": "v0.6.1",
+      "date": "2026-12-14",
+      "subject": "Linux: Online > Rollback netcode shown off, not a choice (0.6.1)",
+      "status": "skipped",
+      "category": "linux",
+      "note": "Linux Online > Rollback netcode 显示为 off；随 Linux rollback 跳过"
+    },
+    "2a7406b3dc8840c1176083e008dc16be421c3df7": {
+      "short": "2a7406b3",
+      "release": "v0.6.1",
+      "date": "2026-12-14",
+      "subject": "Linux: 0.6.0's runtime builds with newer compilers again (Steam Deck, CachyOS)",
+      "status": "deferred",
+      "category": "linux",
+      "note": "Linux 新编译器（clang 21+/GCC 14+）运行时类型兼容修复"
+    },
+    "21fca44b85f942bfa09f7328fd6b574c4db33421": {
+      "short": "21fca44b",
+      "release": "v0.6.1",
+      "date": "2026-12-14",
+      "subject": "Linux: rollback netplay only with SSBU_RB=1 again (0.6.0 first-load crash)",
+      "status": "skipped",
+      "category": "linux",
+      "note": "Linux rollback 退回仅 SSBU_RB=1；Lite 以 Windows 为主"
+    },
+    "951a73db2a43268a0a98475757a61e848b0b3294": {
+      "short": "951a73db",
+      "release": "v0.6.1",
+      "date": "2026-12-14",
+      "subject": "News: OpenSmash 0.6.0 is out (PLAY page with presets, HDR Quickplay, complete save, Auto delay only)",
+      "status": "skipped",
+      "category": "news",
+      "note": "上游 NEWS / 游戏内新闻弹窗生态；Lite M2-B 已移除（无 gpu_news.c）"
+    },
+    "c1929eb5e7eb48ed4e1ec6b887e9906e188f6862": {
+      "short": "c1929eb5",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "Quit notice: 0.6.2 rules in hle_rb_core.c, quit_notice.h back to 0.6.1",
+      "status": "backported",
+      "category": "rollback",
+      "local_commits": [
+        "04255862"
+      ],
+      "note": "0.6.2 退出提示规则收束到 hle_rb_core.c，不改 quit_notice.h"
+    },
+    "68d79b5d6c1ddb9e33e0fc5f0d680df1e9a1b72e": {
+      "short": "68d79b5d",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "Test: mastery select panel checks the guest-stack copy (8465940f)",
+      "status": "skipped",
+      "category": "mastery-ranked",
+      "note": "mastery 面板 guest 栈拷贝测试"
+    },
+    "db089c335d1aabe4c409e015bc54cbae8ea41166": {
+      "short": "db089c33",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "macOS: new fighters' donor name on the guest stack (fighter registry)",
+      "status": "deferred",
+      "category": "macos",
+      "note": "macOS 新斗士 donor 名复制到 guest 栈（Lite 保留 hle_fighter_registry.c）"
+    },
+    "bb226d4b840c0e2d913c016fd95f639093ed111b": {
+      "short": "bb226d4b",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "HDR (0.6.2): its own profile, plugins checked before PLAY HDR, Smashline 2.0, netplay v2",
+      "status": "partial",
+      "category": "mod-pipeline",
+      "local_commits": [
+        "f9343539"
+      ],
+      "note": "已取旧 Smashline 1.x 检测与通用刷新；跳过 HDR 工作区/队列/商店/UI"
+    },
+    "da4a6dc9d4a12cba8590c7ac6b5313fbe6c5d5da": {
+      "short": "da4a6dc9",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "Online 0.6.2: no false \"Opponent disconnected\" in Battle Arenas and rooms; arena end error; set-up waits named",
+      "status": "partial",
+      "category": "rollback",
+      "local_commits": [
+        "c7380a04",
+        "04255862"
+      ],
+      "note": "等待标注进 c7380a04，对局结束断线判定进 04255862（最终结构对齐 c1929eb5）；未改 quit_notice.h"
+    },
+    "c6e1cd161586b23d8253d23086f56e0301f41c61": {
+      "short": "c6e1cd16",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "Arena via OpenSmash, Code 21 tools_failed: full log path, missing command named",
+      "status": "skipped",
+      "category": "mastery-ranked",
+      "note": "Arena Code 21 日志路径提示；Lite 使用自有 Native Arena 集成"
+    },
+    "3e357c4328296a2041f7132659ae2e1ee0f7f056": {
+      "short": "3e357c43",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "Update failed: the updater's output kept and opened by OPEN THE LOG (A014D85F)",
+      "status": "skipped",
+      "category": "updater",
+      "note": "强更失败保留日志按钮"
+    },
+    "1b03b262c3e72e28e415835beb1d21369fe9c67e": {
+      "short": "1b03b262",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "Verify files: modules bases.txt lists without their file (BFDDE6B5)",
+      "status": "partial",
+      "category": "gamefiles",
+      "local_commits": [
+        "c7380a04"
+      ],
+      "note": "已取 FileCheck 对缺失 fighter 的标记；未取更新流程联动"
+    },
+    "ff05cab00f53e3b0952d5517f2eda9ca66619260": {
+      "short": "ff05cab0",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "Installer 0.6.2: update robust to Defender, stale lock, locked game files, disk",
+      "status": "skipped",
+      "category": "updater",
+      "note": "上游安装器更新抗 Defender/锁/磁盘检查；Lite 不依赖该更新器"
+    },
+    "0c9cdc49ad114bdf7b49432b1cde227eba4d2729": {
+      "short": "0c9cdc49",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "Launcher 0.6.2: Smart App Control said plainly, first start moves retried",
+      "status": "deferred",
+      "category": "windows-ux",
+      "note": "Smart App Control 明确报错与首次启动文件移动重试（Lite 便携用户可能受益）"
+    },
+    "11a3d3ae545dccbe0acb51926b99c3529481c445": {
+      "short": "11a3d3ae",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "Update/repair: fighters missing from dump/nro taken out again (BFDDE6B5)",
+      "status": "partial",
+      "category": "gamefiles",
+      "local_commits": [
+        "c7380a04"
+      ],
+      "note": "已取缺失/空 fighter NRO 从 data.arc 恢复；未取 Arena/更新流程与平台门控"
+    },
+    "90946b3c1cff4537525f1f0ef5739e86329cd736": {
+      "short": "90946b3c",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "Ranked card: Smart App Control hint from SSBU Arena (0xC0E90002)",
+      "status": "skipped",
+      "category": "mastery-ranked",
+      "note": "Ranked 卡片 Smart App Control 提示；Lite 无 Ranked 卡片"
+    },
+    "8465940f5f2f3d3e55dd500a7317118edffa7237": {
+      "short": "8465940f",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "macOS: Online select bus error - mastery panel copy on the guest stack",
+      "status": "skipped",
+      "category": "mastery-ranked",
+      "note": "macOS mastery 面板 guest 栈拷贝；Lite 已移除 hle_mastery_panel.c"
+    },
+    "7ab1963593f4b72688dfd770d45eb9aa9f9ff0c6": {
+      "short": "7ab19635",
+      "release": "v0.6.2",
+      "date": "2026-12-15",
+      "subject": "macOS: skip Prepare Shaders in the setup (Metal), no clang-cl lookup",
+      "status": "skipped",
+      "category": "macos",
+      "note": "macOS 跳过 Prepare Shaders（Metal）；不在 Lite 当前范围"
+    },
+    "8bf99afdf689aabbf8f2edef0643b0676fd99ae7": {
+      "short": "8bf99afd",
+      "release": "v0.6.3",
+      "date": "2026-12-18",
+      "subject": "Tests: the installer folder-argument tests need Windows PowerShell (skipped elsewhere, as the other PowerShell tests)",
+      "status": "skipped",
+      "category": "tests-ci",
+      "note": "安装器目录参数测试仅限 Windows PowerShell"
+    },
+    "67b17ce2a255a7bd4d1e510dbfe209ff916f5245": {
+      "short": "67b17ce2",
+      "release": "v0.6.3",
+      "date": "2026-12-17",
+      "subject": "Rollback: Quickplay's -989 at a normal rollback match end is dropped",
+      "status": "backported",
+      "category": "rollback",
+      "local_commits": [
+        "04255862"
+      ],
+      "note": "Quickplay 回滚正常结束时丢弃 -989 提示"
+    },
+    "fb558a924c9a93993e45d7b971f0fc4b42892512": {
+      "short": "fb558a92",
+      "release": "v0.6.3",
+      "date": "2026-12-17",
+      "subject": "Vulkan: the automatic skip's writer outside the skip list's block; its test",
+      "status": "backported",
+      "category": "gpu",
+      "local_commits": [
+        "c7380a04"
+      ],
+      "note": "Vulkan 自动跳过写入移出锁外并附测试"
+    },
+    "309472e26dc4dc8108a443c2398e9e386844d4e9": {
+      "short": "309472e2",
+      "release": "v0.6.3",
+      "date": "2026-12-17",
+      "subject": "Rollback: the name tags' search is a known wait, and asks Windows less",
+      "status": "backported",
+      "category": "stability",
+      "local_commits": [
+        "c7380a04"
+      ],
+      "note": "名字标签搜索标记为已知等待，避免误报冻结"
+    },
+    "bd3d6d738f56aadfe3eb0b53fdb7c3415a9f39d9": {
+      "short": "bd3d6d73",
+      "release": "v0.6.3",
+      "date": "2026-12-17",
+      "subject": "Vulkan: a pipeline the driver's compiler crashed on is left out from the next start",
+      "status": "backported",
+      "category": "gpu",
+      "local_commits": [
+        "c7380a04"
+      ],
+      "note": "Vulkan 驱动编译崩溃管线自动写入跳过缓存"
+    },
+    "80fe29dde1aa1fee417425fb8c106528769a3ea2": {
+      "short": "80fe29dd",
+      "release": "v0.6.3",
+      "date": "2026-12-01",
+      "subject": "Keep menus at 60 fps when offline fights use a higher frame rate",
+      "status": "backported",
+      "category": "gpu",
+      "local_commits": [
+        "c7380a04"
+      ],
+      "note": "离线战斗高帧率时菜单锁定 60 fps（适配 Lite Yuzu 菜单）"
+    },
+    "69ba254eb0ad29f0551465876a22b754dcffaaf2": {
+      "short": "69ba254e",
+      "release": "v0.6.3",
+      "date": "2026-12-11",
+      "subject": "D3D11: the async decode's swap no longer frees a view the draw still binds (crash at a load, #738)",
+      "status": "backported",
+      "category": "gpu",
+      "local_commits": [
+        "c7380a04"
+      ],
+      "note": "D3D11 异步纹理解码交换不再提前释放仍在绑定的 view"
+    },
+    "d98d756b0fd95901ccb33b08b7f2623d9335d979": {
+      "short": "d98d756b",
+      "release": "v0.6.3",
+      "date": "2026-12-17",
+      "subject": "First start: an antivirus holding a file of tests\\ no longer stops it",
+      "status": "deferred",
+      "category": "windows-ux",
+      "note": "首次启动时杀毒软件短暂占用 tests/ 文件不再中断（ProjectSetup.cs）"
+    },
+    "ba0afdce8793cecdabd529ee1967e570cedfd1a4": {
+      "short": "ba0afdce",
+      "release": "v0.6.3",
+      "date": "2026-12-17",
+      "subject": "Installer window: Install while the game folder is still read says so",
+      "status": "skipped",
+      "category": "installer",
+      "note": "安装器读取游戏目录时点安装提示"
+    },
+    "42573e39d116b2f2e5e6ad1cb2746442d558616e": {
+      "short": "42573e39",
+      "release": "v0.6.3",
+      "date": "2026-12-17",
+      "subject": "Build: a generated file held open for a moment no longer stops the build",
+      "status": "backported",
+      "category": "windows-build",
+      "local_commits": [
+        "c7380a04"
+      ],
+      "note": "modcache 替换生成文件时重试短暂占用"
+    },
+    "32950e15d7a8be9595b608068a9a57001fd506cd": {
+      "short": "32950e15",
+      "release": "v0.6.3",
+      "date": "2026-12-17",
+      "subject": "Game files: an incomplete base under the update's patch is said too",
+      "status": "backported",
+      "category": "gamefiles",
+      "local_commits": [
+        "c7380a04"
+      ],
+      "note": "构建前检测补丁下方的不完整 base 游戏"
+    },
+    "6762fb80e7981f3ee91970d749b02e06273136fe": {
+      "short": "6762fb80",
+      "release": "v0.6.3",
+      "date": "2026-12-17",
+      "subject": "Game files: an incomplete package and another game's files are said before the build",
+      "status": "backported",
+      "category": "gamefiles",
+      "local_commits": [
+        "c7380a04"
+      ],
+      "note": "构建前检测截断游戏包与错误游戏文件"
+    },
+    "1d2c018d5ce9872edbf2954f274548fa3bb236e6": {
+      "short": "1d2c018d",
+      "release": "v0.6.3",
+      "date": "2026-12-17",
+      "subject": "Installer: folder sizes without Measure-Object, so 'Check this PC' no longer stops on 'Sum'",
+      "status": "deferred",
+      "category": "installer",
+      "note": "安装脚本目录大小统计不用 Measure-Object，避免 Sum 报错"
+    },
+    "69ba193172b8a2bdf88d6a04d0ffbca416b180d1": {
+      "short": "69ba1931",
+      "release": "v0.6.3",
+      "date": "2026-12-16",
+      "subject": "Installer: a folder with a space and a backslash at its end no longer swallows --keys",
+      "status": "deferred",
+      "category": "installer",
+      "note": "安装脚本带空格且末尾反斜杠目录不再吞掉 --keys"
+    },
+    "8e209c835417269ea0e605969ca9013ffd9475f8": {
+      "short": "8e209c83",
+      "release": "v0.6.3",
+      "date": "2026-12-15",
+      "subject": "Linux: a container on image-based systems, and only the packages that are missing",
+      "status": "skipped",
+      "category": "linux",
+      "note": "Linux 不可变系统容器化安装；不在 Lite 当前范围"
+    },
+    "ee89dbc57e2847b6343fbd8459099790941fa71c": {
+      "short": "ee89dbc5",
+      "release": "v0.6.3",
+      "date": "2026-12-15",
+      "subject": "Linux: no library destructors under running threads when the game exits",
+      "status": "deferred",
+      "category": "linux",
+      "note": "Linux 退出时避免在运行线程下执行库析构（gpu_d3d11.c，15 行）"
+    },
+    "db7f0d65dd61da612a1a32f883f8185b89e4557c": {
+      "short": "db7f0d65",
+      "release": "v0.6.3",
+      "date": "2026-12-15",
+      "subject": "Log: a relay's refusal is said once, then every 10 minutes",
+      "status": "backported",
+      "category": "online-core",
+      "local_commits": [
+        "04255862"
+      ],
+      "note": "中继拒绝日志限频：首次显示，此后每 10 分钟汇总"
+    },
+    "b4879d63beb42b3aeb3d95688b7c74d33e15cc25": {
+      "short": "b4879d63",
+      "release": "v0.6.3",
+      "date": "2026-12-15",
+      "subject": "Linux build: the memory budget Windows has, every thread, and its commit",
+      "status": "deferred",
+      "category": "linux",
+      "note": "Linux 构建内存预算与 Windows 对齐并记录 commit（仅将来做 Linux 时需要）"
+    },
+    "dd97bd28e93f13ebe8509b0324907b293fd6ef93": {
+      "short": "dd97bd28",
+      "release": "v0.6.3",
+      "date": "2026-12-15",
+      "subject": "Linux launcher: take up a shader warm pass that was cut short",
+      "status": "skipped",
+      "category": "linux",
+      "note": "Linux 启动器续跑中断的着色器热身；同上"
+    },
+    "43157551f690cd5db348af7d656d909a5bb993b5": {
+      "short": "43157551",
+      "release": "v0.6.3",
+      "date": "2026-12-15",
+      "subject": "Linux renderer: use the mended caches, less first-use stall, a warm pass that keeps its work",
+      "status": "skipped",
+      "category": "linux",
+      "note": "Linux 渲染器使用修复后缓存与热身；同上"
+    },
+    "bdb0701fad0ab24410a1301b2b13a93aa5c6ed09": {
+      "short": "bdb0701f",
+      "release": "v0.6.3",
+      "date": "2026-12-15",
+      "subject": "Linux: guard and mend DXVK's shader cache; Mesa's cache in a folder of our own",
+      "status": "skipped",
+      "category": "linux",
+      "note": "Linux DXVK/Mesa 着色器缓存修复；Lite 已在 d2a553b8 独立改进 Windows 着色器预热"
+    }
+  }
+}

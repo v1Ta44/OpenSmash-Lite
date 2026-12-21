@@ -1,5 +1,7 @@
 # OpenSmash-Lite 上游同步审计
 
+> **基线标记（2026-12-21）**：机读清单见 [upstream-baseline.json](upstream-baseline.json)，本地 Git 标签为 `upstream-sync/v0.6.3`，日常排查与增量筛选使用 `tools/dev/upstream_tracker.py`。详见文末第 8 节。
+
 2026-12-20 已在 `D:\opensmash\OpenSmash-Lite` 的 `main` 上完成三批本地移植。第 1 至 4 节保留移植前的盘点和候选项，实际采纳范围见第 6 节。
 
 **保留全部 online / 联机相关代码实现，供后续改进联机体验。** 新安装或空配置仍写入 `online_server.txt = off`，已有选择不覆盖。保留 Yuzu Room UI、`net_yuzu.c`、`net_yuzu_wire.c`、LAN、直连、私房、rollback（`hle_rb_*`）、NEX、大厅、`net_relay.c`、`net_region.c`、`net_nex_ranked.c` 和 `net_results.c`。Yuzu 继续强制 `SSBU_RB=0`，保留 `tools/skyline.py prepare`。
@@ -126,3 +128,43 @@ merge-base 到 upstream/main 没有发现 runtime/net_yuzu.c 或 runtime/net_yuz
 - Python 合跑 249 项，通过 241 项，跳过 8 项。另跑 Yuzu 房间、协议、菜单和启动器 38 项全部通过。8 项为 POSIX 文件系统 4 项、跨平台编译 1 项、Apple Silicon 3 项。Core 652 项和 Yuzu UI 31 项通过，最终失败 0 项。
 - Windows AVX2 普通与 `--game-dll` 模拟构建均通过，DLL 已加载。另以独立 C 测试验证 Vulkan 自动缓存写入和 relay 日志时间边界。
 - 未覆盖 SDL3 手柄、真实 GPU 长测、真实 Mod 组合或公网对战。前文 D3D11 重赛数字来自上游说明。环境调整、警告与测试清单详见 [实施状态](FORK-STATUS.md)。
+
+## 8. 机读基线与后续跟进流程
+
+为避免后续跟进上游时重复盘点或误搬已剥离功能，仓库在 `2026-12-21` 建立了覆盖 `v0.5.9..v0.6.3`（`066ca1ea..8bf99afd`）全部 **132 个非 merge 提交**的机读基线：
+
+| 项目 | 值 |
+| --- | --- |
+| 基线清单 | [docs/upstream-baseline.json](upstream-baseline.json)（`schema: 1`） |
+| 检查工具 | [tools/dev/upstream_tracker.py](../tools/dev/upstream_tracker.py)（纯标准库、只读） |
+| 分叉基点 | `066ca1ea`（`v0.5.9`，2026-12-11） |
+| 已审计上游 | `8bf99afd`（`v0.6.3`，2026-12-18） |
+| 本地基线标签 | `upstream-sync/v0.6.3`（仅本地 annotated tag，不推送） |
+| 覆盖统计 | `backported: 14`、`partial: 6`、`deferred: 19`、`skipped: 93` |
+
+### 日常跟进命令
+
+```powershell
+# 1. 拉取上游最新提交（upstream 推送地址保持 DISABLED）
+git fetch upstream --tags
+
+# 2. 查看当前基线覆盖与上游领先量
+python -B tools/dev/upstream_tracker.py status
+
+# 3. 列出未覆盖项：新增上游提交 + 待评估（deferred）+ 部分移植（partial）
+#    工具会自动标记 likely-skip:stripped 与 conflict-risk:<受保护路径>
+python -B tools/dev/upstream_tracker.py pending
+
+# 4. 按状态 / 分类 / 版本筛选基线清单
+python -B tools/dev/upstream_tracker.py list --status deferred
+python -B tools/dev/upstream_tracker.py list --status partial --category mod-pipeline
+
+# 5. 每次更新 docs/upstream-baseline.json 后校验完整性（100% 覆盖、无漏记、引用有效）
+python -B tools/dev/upstream_tracker.py verify
+```
+
+### 后续迁移后如何推进基线
+
+1. 将已采纳、部分采纳、暂缓或确认跳过的上游新提交补录进 `docs/upstream-baseline.json` 的 `commits`，并推进 `audited_commit` / `audited_tag` / `audited_date` 与 `lite_head_at_baseline`。
+2. 运行 `python -B tools/dev/upstream_tracker.py verify` 确认无遗漏和无效本地提交引用。
+3. 提交基线变更后打新的本地标签（例如 `git tag -a upstream-sync/v0.6.4 -m "..."`），旧标签保留作为历史里程碑。
