@@ -33,6 +33,63 @@ class YuzuMenuTests(unittest.TestCase):
             menu.key('BKSP')
         menu.type(text)
 
+    def test_room_delay_steps_sync_and_match_boundary(self):
+        for arena in ('0', '1'):
+            with self.subTest(native_arena=arena):
+                m = Menu(self.exe, self.folder.name, args=['--online'], SSBU_NET_BACKEND='yuzu',
+                         SSBU_YUZU_DEFER_CONNECT='1', SSBU_YUZU_OPEN_PANEL='1', SSBU_RB='0',
+                         SSBU_NATIVE_ARENA=arena, SSBU_YUZU_LIBDIR=str(ROOT / 'build/yuzu'))
+                self.addCleanup(m.close)
+                m.net(wait=0.2)
+                m.go_to('Input delay')
+                self.assertEqual(m.at()['value'], 'Auto')
+                self.assertIn('next match without restarting', m.at()['help'])
+                m.pad('RIGHT')
+                self.assertEqual(m.file('online_delay.txt'), '0')
+                # Setter path, followed by the first frame and a mid-match change.
+                self.assertEqual(m.ask('delay 3 8 1'), '0')
+                self.assertEqual(m.ask('delay 4 0 0'), '0')
+                self.assertIn('8', m.at()['note'])
+                m.key('RIGHT', 25)
+                self.assertEqual(m.at()['value'], '25 frames')
+                self.assertEqual(m.ask('delay 4 0 0'), '0')
+                self.assertEqual(m.ask('delay 4 9 1'), '0')
+                # Next setup can also run without a setter.
+                self.assertEqual(m.ask('delay 2 7 0'), '25')
+                self.assertEqual(m.ask('delay 4 25 0'), '25')
+                self.assertIn('7', m.at()['note'])
+                rows = m.rows()
+                y = 262 + 50 * (1 + rows[1]['gaps'])
+                m.ok(f'mouse 1500 {y}')
+                m.ok('click L')
+                self.assertEqual(m.file('online_delay.txt'), 'auto')
+                self.assertEqual(m.ask('delay 4 25 0'), '25')
+                self.assertEqual(m.ask('delay 1 25 0'), '7')
+                m.ok(f'mouse 805 {y}')
+                m.ok('click L')
+                self.assertEqual(m.file('online_delay.txt'), '25')
+                for line, expected in [('12', '12 frames'), ('-3', 'Auto'), ('7x', 'Auto'), ('99', '25 frames')]:
+                    (m.dir / 'online_delay.txt').write_text(line)
+                    self.assertEqual(m.at()['value'], expected)
+                self.assertTrue(until(lambda: any('online step: state 4, delay 25' in line for line in m.log), 2))
+                self.assertFalse(any("rollback's Online match" in line or 'cannot write' in line for line in m.log))
+
+    def test_chinese_delay_and_room(self):
+        m = Menu(self.exe, self.folder.name, args=['--online'], SSBU_NET_BACKEND='yuzu',
+                 SSBU_YUZU_DEFER_CONNECT='1', SSBU_YUZU_OPEN_PANEL='1', SSBU_RB='0',
+                 SSBU_UI_LANGUAGE='zh-CN', SSBU_YUZU_LIBDIR=str(ROOT / 'build/yuzu'))
+        self.addCleanup(m.close)
+        m.net(wait=0.2)
+        self.assertIn('房间地址', m.labels())
+        m.go_to('联机输入延迟')
+        self.assertEqual(m.at()['value'], '自动')
+        self.assertIn('下一局生效，无需重启', m.at()['help'])
+        self.assertEqual(m.ask('delay 4 6 0'), '6')
+        m.key('LEFT')
+        self.assertEqual(m.at()['note'], '上局自动值 6 帧')
+        self.assertEqual(m.at()['value'], '25 帧')
+        self.assertNotIn('5 大厅', m.draw())
+
     def test_post_launch_connection_panel_and_live_server_switch(self):
         room1 = RoomFixture(expected_name='PanelOne', expected_password='pw1')
         room2 = RoomFixture(expected_name='PanelTwo', expected_password='pw2')
@@ -52,13 +109,23 @@ class YuzuMenuTests(unittest.TestCase):
         self.assertEqual((is_open, page), (1, 2))  # automatically opened onto Online tab
         self.assertIn('Not connected', menu.row('Now')['value'])
         self.assertEqual(menu.labels(),
-                         ['Now', 'Room address', 'Room port', 'Room nickname', 'Room password', 'Compatibility', 'Connect'])
+                         ['Now', 'Input delay', 'Room address', 'Room port', 'Room nickname', 'Room password', 'Compatibility', 'Connect'])
 
-        # Lobby tab offers shortcut to Connection panel.
+        # No lobby shortcut is needed: the room panel is the Online page.
+        drawing = menu.draw()
+        self.assertNotIn('5 Lobby', drawing)
+        self.assertIn('5 Mods', drawing)
         menu.type('5')
-        self.assertEqual(menu.labels(), ['yuzu room', 'Connection panel'])
-        menu.go_to('Connection panel')
-        menu.key('ENTER')
+        self.assertEqual(menu.page()[1], 5)
+        menu.pad('L')
+        self.assertEqual(menu.page()[1], 3)
+        menu.key('TAB')
+        self.assertEqual(menu.page()[1], 5)
+        menu.type('3')
+        menu.ok('mouse 1330 185 1920 1080')
+        menu.ok('click L')
+        self.assertEqual(menu.page()[1], 5)
+        menu.type('3')
         self.assertEqual(menu.page()[1], 2)
 
         # Configure room 1 in-game via separate address + port fields and verify password masking.

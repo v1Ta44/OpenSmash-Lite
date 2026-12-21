@@ -1217,6 +1217,24 @@ static void set_pad_notes(const PadInfo *pad)
             snprintf(rows[i].note, sizeof rows[i].note, "[%.40s]", section);
 }
 
+/* Keep page IDs stable for per-page selection and the controller subpages. */
+static int tab_count(void) { return PAGES - yuzu_client(); }
+static int tab_page(int tab) { return tab + (yuzu_client() && tab >= P_LOBBY); }
+static int page_tab(int p) { return p - (yuzu_client() && p > P_LOBBY); }
+
+static void add_online_delay(void)
+{
+    Row *r = add(R_NET_DELAY, K_CHOICE, W_NOW, "Input delay",
+                 "Auto follows your connection. Choose 0-25 frames with Left/Right. Lower values may stutter. Applies next match without restarting.");
+    int d = online_delay_setting(), a = online_delay_last_auto();
+    if (d < 0)
+        snprintf(r->value, sizeof r->value, "%s", ui_text("Auto"));
+    else
+        snprintf(r->value, sizeof r->value, ui_text(d == 1 ? "%d frame" : "%d frames"), d);
+    if (a >= 0)
+        snprintf(r->note, sizeof r->note, ui_text("Last auto: %d"), a);
+}
+
 static void build(void)
 {
     if (!ui_locale_initialized) ui_locale_load(display_ini_path());
@@ -1322,7 +1340,7 @@ static void build(void)
                 "anything, and fights play exactly as they do at 16:9. The damage meters stay in the middle; menus and panels move to the sides. 21:9 and 32:9 match your monitor "
                 "when it is close to that shape, and auto always matches your monitor. Online matches are played at 16:9. "
                 "Not on macOS yet.");
-        snprintf(r->value, sizeof r->value, "%s%s", display_aspect_setting(), original ? " (original)" : "");
+        snprintf(r->value, sizeof r->value, "%s%s", display_aspect_setting(), original ? ui_text(" (original)") : "");
         if (locked && !original) snprintf(r->note, sizeof r->note, "not on macOS yet");
         note_env(r, "SSBU_ASPECT");
         r = add(R_VIEW, original || locked ? K_INFO : K_CHOICE, W_NOW, "Viewtype",
@@ -1363,7 +1381,7 @@ static void build(void)
         /* (auto says which one it picked: a player on an NVIDIA card read "auto" as Vulkan, 2026-11-10. Only while the
          * setting is the one this start began with: display_renderer() is what the renderer was chosen from.) */
         if (ds.renderer == RENDERER_DEFAULT && display_renderer() == RENDERER_DEFAULT)
-            snprintf(r->value, sizeof r->value, "auto (%s)", gfx_renderer() == RENDERER_VULKAN ? "Vulkan" : "Direct3D 11");
+            snprintf(r->value, sizeof r->value, ui_text("auto (%s)"), gfx_renderer() == RENDERER_VULKAN ? "Vulkan" : "Direct3D 11");
 #endif
         note_env(r, "SSBU_RENDERER");
         r = add(R_SHADER_MODE, K_CHOICE, W_NOW, "Shader loading",
@@ -1628,6 +1646,7 @@ static void build(void)
                 r->warn = now_warn;
                 help_set(r, "%s", now_help);
 
+                add_online_delay();
                 r = add(R_YUZU_SERVER, K_TEXT, W_NOW, "Room address",
                         "Room server hostname or IPv4 address. Pasting host:port fills both fields automatically.");
                 snprintf(r->value, sizeof r->value, "%s", yuzu_ui.host[0] ? yuzu_ui.host : "(not set)");
@@ -1655,6 +1674,7 @@ static void build(void)
                 }
                 break;
             }
+            add_online_delay();
             r = add(R_NET_MODE, K_INFO, W_NONE, "Connection", "Change the room server and nickname in the launcher: Settings > Yuzu room.");
             snprintf(r->value, sizeof r->value, ui_text("yuzu compatible (client)"));
             r = add(R_NET_NAME, K_INFO, W_NONE, "Your name", "The nickname used to join this existing room server.");
@@ -1713,17 +1733,7 @@ static void build(void)
         r = add(R_NET_DIRECT, K_CHOICE, W_RESTART, "Direct connections",
                 "Private rooms and This network (LAN) only. On: players connect to each other directly (less lag), and a room on this network is announced. Off: everything goes through the host's game. The official lobbies never use direct connections.");
         snprintf(r->value, sizeof r->value, "%s", on_off(net.direct));
-        r = add(R_NET_DELAY, K_CHOICE, W_NOW, "Input delay",
-                "The frames the game's own netcode waits before your inputs count online (Auto: its own choice, from the connection). Fewer frames answer sooner but stutter on a slow connection. Counts from the next match.");
-        {
-            int d = online_delay_setting(), a = online_delay_last_auto();
-            if (d >= 0)
-                snprintf(r->value, sizeof r->value, ui_text(d == 1 ? "%d frame" : "%d frames"), d);
-            else if (a >= 0)
-                snprintf(r->value, sizeof r->value, ui_text("Auto (%d last match)"), a);
-            else
-                snprintf(r->value, sizeof r->value, ui_text("Auto"));
-        }
+        add_online_delay();
 #ifdef _WIN32   /* (rollback netplay is Windows' only: hle_rb_core.c) */
         r = add(R_NET_ROLLBACK, K_CHOICE, W_RESTART, "Rollback netcode",
                 "On: Quickplay and Local Wireless room matches are played with rollback when the other player has it on too (your inputs answer at once). Off: the game's own netcode.");
@@ -1731,8 +1741,8 @@ static void build(void)
 #endif
         for (int i = 1; i < nrows; i++)
         {
-            if (rows[i].id == R_NET_COPY_CODE)
-                continue; /* (no setting: nothing overrides it) */
+            if (rows[i].id == R_NET_COPY_CODE || rows[i].id == R_NET_DELAY)
+                continue; /* Neither value is overridden by the launcher. */
             if (launcher)
                 snprintf(rows[i].note, sizeof rows[i].note, "%s", launcher);
             else if (!settings_online())
@@ -1748,15 +1758,13 @@ static void build(void)
         break;
     case P_EXP: /* (features still being tried: each is saved, and takes effect at the next start; docs/adr/0001) */
         r = add(R_UW_ONLINE, display_shape_locked() ? K_INFO : K_CHOICE, W_RESTART, "Ultrawide online",
-                "Experimental. Keeps your aspect ratio in online matches instead of 16:9. A mistake in this feature changes "
-                "the fight for you and your opponent, and can make the match go out of sync. Takes effect when the game starts again.");
+                "For testing only. Keep this off to avoid losing sync with other players. A wider view takes effect when you start the game again.");
         snprintf(r->value, sizeof r->value, "%s", on_off(display_uw_online_saved()));
         if (display_shape_locked())
             snprintf(r->note, sizeof r->note, "not on macOS yet");
 #ifdef _WIN32
         add(R_OPEN_LOGS, K_ACTION, W_NONE, "Open log folder",
-            "Opens the folder with the game's log, play.log, so you can send it to the developers. play.prev.log is the one "
-            "from the time before. Rollback's desync reports are in the reports folder.");
+            "For help with a problem, open the game log folder.");
 #endif
         if (restart_pending)
             add(R_RESTART, K_ACTION, W_NONE, "Restart now", "Starts the game again, with the changes. A match in progress is lost.");
@@ -1816,11 +1824,10 @@ static void build(void)
         enum { H = 0 };
         static const struct { int id; const char *name; } ORDER[] = {
             {H, "Window"}, {R_WINDOW, 0}, {R_SIZE, 0},
-            {H, "Picture"}, {R_SCALE, 0}, {R_ASPECT, 0}, {R_VIEW, 0}, {R_RENDERER, 0}, /* (#429: the renderer in sight, not behind the switch -
-                                                                          * Direct3D 11 is the way out when Vulkan draws wrong on a card) */
-            {H, "Smoothness"}, {R_PACING, 0}, {R_FRAMERATE, 0}, {R_MOTION, 0}, {R_SHADER_MODE, 0},
-            {H, "Advanced"}, {R_ADVANCED, 0}, /* (the switch, and under it the rows it shows) */
-            {R_CURSOR, 0}, {R_TIMER, 0}, {R_LATENCY, 0}, {R_RUNAHEAD, 0}, {R_OVERLAY, 0}, {R_GPU, 0}};
+            {H, "Picture"}, {R_SCALE, 0}, {R_ASPECT, 0}, {R_VIEW, 0},
+            {H, "Smoothness"}, {R_PACING, 0}, {R_FRAMERATE, 0}, {R_MOTION, 0},
+            {H, "Advanced"}, {R_ADVANCED, 0},
+            {R_RENDERER, 0}, {R_SHADER_MODE, 0}, {R_CURSOR, 0}, {R_TIMER, 0}, {R_LATENCY, 0}, {R_RUNAHEAD, 0}, {R_OVERLAY, 0}, {R_GPU, 0}};
         static unsigned char used[MENU_ROWS];
         static int adv_loaded;
         if (!adv_loaded)
@@ -1830,6 +1837,7 @@ static void build(void)
             show_advanced = settings_ini_get(display_ini_path(), NULL, "show_advanced", sa, sizeof sa) && atoi(sa) == 1;
         }
         memset(used, 0, sizeof used);
+        int advanced = 0;
         int pending = -1; /* the section name not yet put down: it goes before the section's first row that exists */
         for (u32 k = 0; k < sizeof ORDER / sizeof *ORDER; k++)
         {
@@ -1838,10 +1846,9 @@ static void build(void)
                 pending = (int)k;
                 continue;
             }
-            int rare = ORDER[k].id == R_CURSOR || ORDER[k].id == R_TIMER || ORDER[k].id == R_LATENCY || ORDER[k].id == R_RUNAHEAD ||
-                       ORDER[k].id == R_OVERLAY || ORDER[k].id == R_GPU; /* (the rows few people touch: behind the switch) */
             if (ORDER[k].id == R_ADVANCED && n < MENU_ROWS - 3)
             { /* the switch */
+                advanced = 1;
                 if (pending >= 0)
                 {
                     memset(&packed[n], 0, sizeof packed[n]);
@@ -1857,14 +1864,15 @@ static void build(void)
                 a->kind = K_CHOICE;
                 a->when = W_NONE;
                 snprintf(a->label, sizeof a->label, "%s", ui_text("Show advanced settings"));
-                a->help = ui_text("On: shows more rows under this one (the mouse pointer, the timer, frames queued ahead, the frame rate in the corner and the graphics card). Off: only the everyday ones.");
+                a->help = ui_text("Show renderer, shaders, graphics card and frame queue settings. Leave these unchanged if the picture looks right.");
                 snprintf(a->value, sizeof a->value, "%s", on_off(show_advanced));
                 continue;
             }
-            for (int i = 0; i < nrows && n < MENU_ROWS - 2 && (show_advanced || !rare); i++)
+            for (int i = 0; i < nrows && n < MENU_ROWS - 2; i++)
                 if (!used[i] && rows[i].id == ORDER[k].id)
                 {
                     used[i] = 1;
+                    if (advanced && !show_advanced) break;
                     if (pending >= 0)
                     {
                         memset(&packed[n], 0, sizeof packed[n]);
@@ -1879,13 +1887,7 @@ static void build(void)
                 }
         }
         for (int i = 0; i < nrows && n < MENU_ROWS - 2; i++) /* (any row not in the list: at the end) */
-            if (!used[i])
-            {
-                int rare = rows[i].id == R_CURSOR || rows[i].id == R_TIMER || rows[i].id == R_LATENCY || rows[i].id == R_RUNAHEAD ||
-                           rows[i].id == R_OVERLAY || rows[i].id == R_GPU;
-                if (show_advanced || !rare)
-                    packed[n++] = rows[i];
-            }
+            if (!used[i]) packed[n++] = rows[i];
         memcpy(rows, packed, (size_t)n * sizeof *rows);
         nrows = n;
         if (same && was != R_NONE)
@@ -3184,11 +3186,11 @@ static void event(int ev, unsigned ch)
         break;
     case EV_NEXT:
     case EV_PREV:
-        page = SUB_PAGE(page) ? P_PADS : cycle(page, PAGES, ev == EV_NEXT ? 1 : -1);
+        page = SUB_PAGE(page) ? P_PADS : tab_page(cycle(page_tab(page), tab_count(), ev == EV_NEXT ? 1 : -1));
         break;
     case EV_CHAR:
-        if (ch >= '1' && ch < '1' + PAGES)
-            page = (int)(ch - '1');
+        if (ch >= '1' && ch < '1' + tab_count())
+            page = tab_page((int)(ch - '1'));
         else if (ch == ' ' && row && selectable(row))
             action(row);
         break;
@@ -3769,13 +3771,14 @@ void menu_draw(float w, float h)
     /* the pages: tabs across the top, between the L and R buttons that switch them */
     float tab_y = py + 92 * s, tab_h = 56 * s, icon = 56 * s;
     float lx = px + 32 * s, rx_icon = px + pw - 32 * s - icon;
-    float tabs_x = lx + icon + 16 * s, tab_w = (rx_icon - 16 * s - tabs_x) / PAGES;
+    float tabs_x = lx + icon + 16 * s, tab_w = (rx_icon - 16 * s - tabs_x) / tab_count();
     button_icon(lx, tab_y + 4 * s, icon, tab_h - 8 * s, s, HIT_PREV, "L");
     button_icon(rx_icon, tab_y + 4 * s, icon, tab_h - 8 * s, s, HIT_NEXT, "R");
-    for (int i = 0; i < PAGES; i++)
+    for (int tab = 0; tab < tab_count(); tab++)
     {
+        int i = tab_page(tab);
         int on = page == i || (SUB_PAGE(page) && i == P_PADS);
-        float x = tabs_x + (float)i * tab_w;
+        float x = tabs_x + (float)tab * tab_w;
         const Hit *t = hit_add(x, tab_y, tab_w, tab_h, HIT_PAGE, i, 0);
         if (on)
         {
@@ -3785,7 +3788,7 @@ void menu_draw(float w, float h)
         else if (hit_at(NULL) == t)
             ovl_rect(x + 2 * s, tab_y, tab_w - 4 * s, tab_h, OVL_RGBA(40, 45, 62, 255));
         char name[32];
-        snprintf(name, sizeof name, "%d %s", i + 1, ui_text(PAGE_NAMES[i]));
+        snprintf(name, sizeof name, "%d %s", tab + 1, ui_text(PAGE_NAMES[i]));
         ovl_text(x + (tab_w - text_w(name, 30 * s)) / 2, tab_y + 12 * s, 30 * s, on ? WHITE : GREY, name);
     }
     ovl_rect(px + 20 * s, tab_y + tab_h + 10 * s, pw - 40 * s, 2 * s, OVL_RGBA(60, 66, 90, 255));
@@ -3882,7 +3885,7 @@ void menu_draw(float w, float h)
             snprintf(v, sizeof v, "%s", raw_val ? r->value : ui_text(r->value));
         /* the right edge: a note in words; otherwise nothing for "now" (most rows) and a small amber square for "next start"
          * (the help line says so in words) */
-        const char *tag = r->note[0] ? r->note : "";
+        const char *tag = r->note[0] ? ui_text(r->note) : "";
         float tag_size = 22 * s, tag_w = tag[0] ? text_w(tag, tag_size) : r->when == W_RESTART ? 14 * s : 0;
         int room = (int)((rx + rw - 24 * s - tag_w - vx) / (size / 2)) - 1;
         if (room > 0 && ui_text_columns(v) > room)
@@ -3920,6 +3923,7 @@ void menu_draw(float w, float h)
                        : sel[page] < nrows ? rows[sel[page]].help : NULL;
     if (help)
     {
+        if (at_foot()) help = ui_text(help);
         char wrapped[1800], full[1700];
         if (!at_foot() && sel[page] < nrows && rows[sel[page]].when == W_RESTART && !rows[sel[page]].note[0])
         { /* (the amber square at the row's right edge, in words) */

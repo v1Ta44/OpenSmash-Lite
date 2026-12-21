@@ -23,9 +23,16 @@ internal sealed class YuzuRoomForm : Form
     readonly ComboBox profile = new() { Name = "yuzu-profile", DropDownStyle = ComboBoxStyle.DropDownList };
     readonly CheckBox mods = new() { Name = "yuzu-mods", Text = "Start with enabled mods", AutoSize = true };
     readonly Label errorLabel = new() { Name = "yuzu-error", AutoSize = true, Visible = false };
+    readonly TrackBar delay = new() { Name = "yuzu-delay", Minimum = OnlineDelay.Auto, Maximum = OnlineDelay.Max,
+        TickFrequency = 1, SmallChange = 1, LargeChange = 1, AutoSize = false };
+    public int Delay => delay.Value;
+
+    internal static string DelayLabel(int frames) => frames == OnlineDelay.Auto ? UiLocale.Text("Auto")
+        : UiLocale.Format(frames == 1 ? "{0} frame" : "{0} frames", frames);
+
     bool splitting;
 
-    public YuzuRoomForm(YuzuRoomSettings initial, bool withMods, float scale)
+    public YuzuRoomForm(YuzuRoomSettings initial, bool withMods, float scale, int initialDelay = OnlineDelay.Auto)
     {
         Settings = initial ?? new YuzuRoomSettings();
         Text = "Yuzu room";
@@ -37,15 +44,12 @@ internal sealed class YuzuRoomForm : Form
         BackColor = Theme.Bg2;
         ForeColor = Theme.Text;
         AutoScaleMode = AutoScaleMode.None;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
 
         int width = (int)(480 * scale), pad = (int)(20 * scale), gap = (int)(8 * scale);
         var rows = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
-            AutoSize = true,
             Padding = new Padding(pad),
         };
 
@@ -168,6 +172,19 @@ internal sealed class YuzuRoomForm : Form
         profile.SelectedIndex = string.Equals(Settings.Profile, "yuzu", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         rows.Controls.Add(profile);
 
+        var delayLabel = Line("Input delay", Theme.Text, 13, true, 0, (int)(2 * scale));
+        delayLabel.Name = "yuzu-delay-label";
+        void UpdateDelay() => delayLabel.Text = UiLocale.Format("Input delay · {0}   (Auto / 0-25 frames)", DelayLabel(Delay));
+        delay.AccessibleName = UiLocale.Text("Input delay");
+        delay.Width = width;
+        delay.Height = (int)(36 * scale);
+        delay.Margin = Padding.Empty;
+        delay.Value = initialDelay;
+        delay.ValueChanged += (_, _) => UpdateDelay();
+        UpdateDelay();
+        rows.Controls.Add(delayLabel);
+        rows.Controls.Add(delay);
+
         mods.Checked = withMods;
         mods.ForeColor = Theme.Text;
         mods.Font = Theme.Body(13 * scale);
@@ -187,13 +204,24 @@ internal sealed class YuzuRoomForm : Form
         rows.Controls.Add(connect);
         rows.Controls.Add(inGame);
 
+        // Keep both launch actions reachable even on small or scaled displays.
+        rows.Dock = DockStyle.Fill;
+        rows.AutoScroll = true;
         Controls.Add(rows);
+        void Fit()
+        {
+            int height = rows.GetPreferredSize(new Size(width + 2 * pad, 0)).Height;
+            int max = Screen.FromControl(this).WorkingArea.Height - (Height - ClientSize.Height) - 2 * gap;
+            ClientSize = new Size(width + 2 * pad + SystemInformation.VerticalScrollBarWidth, Math.Min(height, max));
+        }
+        Fit();
         KeyPreview = true;
         KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) DialogResult = DialogResult.Cancel; };
         AcceptButton = connect;
         host.TextChanged += (_, _) => AcceptButton = string.IsNullOrWhiteSpace(host.Text) ? inGame : connect;
         Shown += (_, _) =>
         {
+            Fit();
             AcceptButton = string.IsNullOrWhiteSpace(host.Text) ? inGame : connect;
             host.Focus();
             host.SelectAll();

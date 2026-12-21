@@ -43,6 +43,8 @@ def build(folder, yuzu=False):
     src = ['tools/dev/lobbymenutest.c', 'runtime/net_relay.c', 'runtime/net_region.c', 'runtime/hle_settings.c']
     if yuzu:
         src += ['runtime/net_yuzu.c', 'runtime/net_yuzu_wire.c']
+        if os.name == 'nt':
+            src += ['/DTEST_ROOM_DELAY', 'runtime/hle_online_delay.c']
     if os.name == 'nt':   # (as tests/test_net_client_v3.py builds netv3test.c)
         exe = os.path.join(folder, 'lobbymenutest.exe')
         cmd = [cc.CLANG, '/nologo', '/O1', *cc.LINK_FLAGS, *cc.CFLAGS, *src, '/Fe' + exe, '/Fo' + folder + os.sep, '/link', *cc.LINK_OPTIONS]
@@ -380,17 +382,17 @@ class Pages(MenuTest):
         m = self.menu()
         m.key('ESC')
         shader = ['Shader loading'] if sys.platform != 'darwin' else []
-        renderer = ['Renderer'] if sys.platform != 'darwin' else []   # (#429: in sight, under Picture)
-        display = ['Window', 'Window size', 'Render scale', 'Aspect ratio', 'Viewtype', *renderer, 'Frame pacing', 'Frame rate',
-                   'Motion between frames', *shader, 'Show advanced settings']
+        renderer = ['Renderer'] if sys.platform != 'darwin' else []
+        display = ['Window', 'Window size', 'Render scale', 'Aspect ratio', 'Viewtype', 'Frame pacing', 'Frame rate',
+                   'Motion between frames', 'Show advanced settings']
         self.assertEqual(m.labels(), display)   # (the everyday rows; the rest are behind the switch)
         m.key('DOWN', sum(1 for r in m.rows()[:m.labels().index('Frame pacing')] if r['kind'] != 0))   # (read-only rows are passed over)
         self.assertEqual(m.at()['label'], 'Frame pacing')   # (Viewtype is passed over at 16:9)
-        m.key('DOWN', 3 + len(shader))   # (Frame rate, Motion between frames)
+        m.key('DOWN', 3)   # (Frame rate, Motion between frames)
         self.assertEqual(m.at()['label'], 'Show advanced settings')
         m.key('RIGHT')
-        display = ['Window', 'Window size', 'Render scale', 'Aspect ratio', 'Viewtype', *renderer, 'Frame pacing', 'Frame rate',
-                   'Motion between frames', *shader, 'Show advanced settings', 'Hide the mouse pointer', 'Timer position', 'Frames queued ahead', 'Frame rate in the corner'] + (['Graphics card'] if os.name == 'nt' else [])   # (the advanced rows under the switch)
+        display = ['Window', 'Window size', 'Render scale', 'Aspect ratio', 'Viewtype', 'Frame pacing', 'Frame rate',
+                   'Motion between frames', 'Show advanced settings', *renderer, *shader, 'Hide the mouse pointer', 'Timer position', 'Frames queued ahead', 'Frame rate in the corner'] + (['Graphics card'] if os.name == 'nt' else [])   # (the advanced rows under the switch)
         self.assertEqual(m.labels(), display)   # (in sections: Window, Picture, Smoothness, Graphics)
         self.assertIn('show_advanced = 1', (m.dir / 'display.ini').read_text())
         m.type('2')
@@ -422,8 +424,10 @@ class Pages(MenuTest):
     def test_shader_loading(self):
         m = self.menu()
         m.key('ESC')
-        at = m.labels().index('Shader loading')
-        m.key('DOWN', sum(1 for r in m.rows()[:at] if r['kind'] != 0))
+        self.assertNotIn('Shader loading', m.labels())
+        m.go_to('Show advanced settings')
+        m.key('RIGHT')
+        m.go_to('Shader loading')
         self.assertEqual(m.at()['value'], 'Smooth')
         for value in ('Complete', 'Smooth'):
             m.key('RIGHT')
@@ -434,13 +438,14 @@ class Pages(MenuTest):
         """Display > Renderer: the system's own renderer (Windows: auto, then direct3d11), then Vulkan,
         saved in display.ini for the next start (runtime/renderer.h's names)."""
         own = 'auto (Direct3D 11)' if os.name == 'nt' else 'dxvk'   # (auto says which one this start drew with)
-        m = self.menu()   # (#429: the row shows without the advanced switch)
+        m = self.menu()
         m.key('ESC')
-        labels = m.labels()
-        at = labels.index('Renderer')
+        self.assertNotIn('Renderer', m.labels())
+        m.go_to('Show advanced settings')
+        m.key('RIGHT')
+        m.go_to('Renderer')
         self.assertEqual(m.row('Renderer')['value'], own)
         self.assertIn('Vulkan on an AMD, NVIDIA or Intel card' if os.name == 'nt' else 'Vulkan: in development', m.row('Renderer')['help'])
-        m.key('DOWN', sum(1 for r in m.rows()[:at] if r['kind'] != 0))   # (read-only rows are passed over: Viewtype at 16:9)
         self.assertEqual(m.at()['label'], 'Renderer')
         if os.name == 'nt':
             m.key('RIGHT')

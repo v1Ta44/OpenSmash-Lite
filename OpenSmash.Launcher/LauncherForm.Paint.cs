@@ -22,7 +22,7 @@ namespace OpenSmash.Launcher
 
         Bitmap _bg;
         float _s;
-        readonly string[] _menuItems = { "PLAY", "MODS", "SETTINGS", "QUIT" };
+        readonly string[] _menuItems = { "PLAY", "MODS & TRAINING", "SETTINGS", "QUIT" };
 
         Setting[] _settings;
         SettingTab[] _settingsTabs;
@@ -64,9 +64,13 @@ namespace OpenSmash.Launcher
             ["theme_text"] = "Pick a color readable against your background.",
             ["theme_reset"] = "Restore the original launcher colors.",
             ["ui_language"] = "The launcher and external menu share this language. The game language is set separately.",
-            ["volume"] = "The game's whole sound (display.ini volume, the same setting as the in-game menu's Volume row). 100 is full. It applies the next time you press Play.",
+            ["volume"] = "Master volume. Set to 0 to mute.",
+            ["online_delay"] = "Auto or 0-25 frames. Applies next match without restarting.",
+            ["advanced_display"] = "Graphics card, renderer and frame pacing.",
+            ["advanced_online"] = "More play modes, server settings and optional reports.",
+            ["advanced_pads"] = "Edit controller settings in a text file.",
             ["name"] = "What other players see. Leave it empty and the game picks one.",
-            ["lobby"] = "Official lobby, Private (a code), Your own server, LAN, optional Yuzu room, or Offline.",
+            ["lobby"] = "Choose Offline or a Yuzu / Eden room. More modes under Advanced.",
             ["region"] = "Players on another region are not listed.",   // (Europe, North America East or South America: OpenSmash.Core.OnlineSettings)
             ["code"] = "A word your friends type too. Capital letters count.",
             ["server"] = "host:port of a lobby you run, for example 192.168.1.20:39420.",
@@ -75,10 +79,10 @@ namespace OpenSmash.Launcher
             ["yuzu_port"] = "Room server port (1–65535, default 24872).",
             ["yuzu_nickname"] = "4–20 ASCII letters, digits, spaces, dots, underscores or hyphens.",
             ["yuzu_password"] = "Optional room password. Masked and never saved to disk.",
-            ["yuzu_profile"] = "Eden is the default (IPv4=1, UDP=3). Use Historical yuzu for older peers.",
+            ["yuzu_profile"] = "Use Eden unless your room needs the older yuzu format.",
             ["keyboard_player"] = "The keyboard adds to that player's controller.",
             ["background"] = "Off: controllers work only while the game's window is in front.",
-            ["remap"] = "Pick a connected controller, then press the button you want for each of the game's buttons. Saved for that model of controller, on any port.",
+            ["remap"] = "Choose a controller and assign its buttons.",
             ["pads"] = "Pins and button layouts. Each controller is also set up in the game, under Controllers.",
         };
 
@@ -694,10 +698,10 @@ namespace OpenSmash.Launcher
 
             var fb = FM(11 * s, true);
             float sp = 11 * s * 0.12f;
-            float lw = Theme.Label(g, _built ? "READY" : "NOT BUILT", fb, A(Theme.Text), x + dot + 10 * s, y, h, sp);
+            float lw = Theme.Label(g, _built ? "READY" : Portable ? "MISSING FILES" : "NOT BUILT", fb, A(Theme.Text), x + dot + 10 * s, y, h, sp);
             string info = _built
-                ? $"GAME {(_version != "" ? _version : "?")}  /  {_mods.Count} MOD{(_mods.Count == 1 ? "" : "S")}  /  {_plugins} PLUGIN{(_plugins == 1 ? "" : "S")}"
-                : "RUN THE INSTALLER TO BUILD THE GAME";
+                ? "OPENSMASH LITE"
+                : Portable ? "Verify the portable installation" : "RUN THE INSTALLER TO BUILD THE GAME";
             Theme.Label(g, info, FM(11 * s), A(Theme.Dim), x + dot + 10 * s + lw + 18 * s, y, h, sp);
 
             string hint = _view switch
@@ -705,6 +709,7 @@ namespace OpenSmash.Launcher
                 "home" => "\u2190 \u2192  SELECT     ENTER  CONFIRM",
                 "play" => "\u2190 \u2192  SELECT     ENTER  CONFIRM     ESC  BACK",
                 "mods" => "\u2191 \u2193  SELECT     DEL  REMOVE     ESC  BACK",
+                "settings" when GetVisibleSetting(_sel)?.Slider == true => "CTRL + ← →  ADJUST     ← →  TABS     ESC  BACK",
                 "settings" => "\u2190 \u2192  TABS     ENTER  CHANGE     ESC  BACK",
                 "yuzu" => "TAB  NEXT FIELD     ENTER  CONNECT     ESC  BACK",
                 "remap" => "SET  THEN PRESS THE PAD'S BUTTON     ESC  BACK",
@@ -850,7 +855,7 @@ namespace OpenSmash.Launcher
                 var vs = g.Save();
                 g.TranslateTransform(40 * s, H / 2f);
                 g.RotateTransform(-90);
-                Theme.Label(g, "NATIVE / PC / OPEN SOURCE", FM(12 * s), A(Theme.Dim), -300 * s, -8 * s, 16 * s, 6 * s, StringAlignment.Center, 600 * s);
+                Theme.Label(g, "OPENSMASH LITE", FM(12 * s), A(Theme.Dim), -300 * s, -8 * s, 16 * s, 6 * s, StringAlignment.Center, 600 * s);
                 g.Restore(vs);
                 PopFade(g, st);
             }
@@ -862,7 +867,7 @@ namespace OpenSmash.Launcher
                 bool lit = Now % 1.6 < 0.8;
                 using (var b = new SolidBrush(A(Color.FromArgb(lit ? 255 : 51, Theme.Accent))))
                     g.FillPolygon(b, new[] { new PointF(left + 3 * s, ky + 4 * s), new PointF(left + 11 * s, ky + 4 * s), new PointF(left + 8 * s, ky + 12 * s), new PointF(left, ky + 12 * s) });
-                string kicker = UiLocale.Interpolate($"NATIVE RECOMPILATION  \u00B7  GAME {(_version != "" ? _version : "?")}  \u00B7  WINDOWS X64");
+                string kicker = UiLocale.Format("Game version {0}", _version != "" ? _version : "?");
                 Theme.Label(g, kicker, FM(13 * s), A(Theme.Muted), left + 21 * s, ky, kh, 13 * s * 0.14f);
                 PopFade(g, st);
             }
@@ -878,8 +883,8 @@ namespace OpenSmash.Launcher
                 var st = PushFade(g, Up(t, 0.9f), 24 * s);
                 DrawRich(g, new[]
                 {
-                    ("Recompiled, not emulated. ", FB(19 * s, true), Theme.Text),
-                    ("Super Smash Bros. Ultimate as a real Windows program, built on this PC from your own copy.", FB(19 * s), Theme.Muted),
+                    ("Choose Play ", FB(19 * s, true), Theme.Text),
+                    ("to start offline or join a Yuzu / Eden room. Set up controllers in Settings.", FB(19 * s), Theme.Muted),
                 }, left, 420 * s, 600 * s, 30 * s);
                 PopFade(g, st);
             }
@@ -888,7 +893,7 @@ namespace OpenSmash.Launcher
             {
                 var st = PushFade(g, Up(t, 1.05f), 24 * s);
                 float bx = left, by = 494 * s, bh = 52 * s;
-                float[] widths = { 220, 140, 170, 115 };
+                float[] widths = { 200, 205, 145, 95 };
                 bool playEnabled = _built && !Busy;
                 for (int i = 0; i < _menuItems.Length; i++)
                 {
@@ -910,7 +915,7 @@ namespace OpenSmash.Launcher
                 float cx = left, cy = 576 * s, chh = 28 * s;
                 var f = FM(12 * s);
                 float sp = 12 * s * 0.06f;
-                foreach (string chip in new[] { RendererChip(), UiLocale.Format(_mods.Count == 1 ? "{0} MOD" : "{0} MODS", _mods.Count), UiLocale.Format(_plugins == 1 ? "{0} PLUGIN" : "{0} PLUGINS", _plugins), "F1  IN-GAME MENU" })
+                foreach (string chip in new[] { "ESC  IN-GAME MENU", "F11  FULL SCREEN" })
                 {
                     float cw = Theme.TextWidth(g, chip, f, sp) + 26 * s;
                     using (var p = Theme.Para(cx, cy, cw, chh, 6 * s))
@@ -1193,7 +1198,7 @@ namespace OpenSmash.Launcher
             PaintCard(g, "act:browse", x, cardY, cardW, cardH, 0, _keys && _sel == 0,
                 "GAMEBANANA", Theme.Text, Theme.Bg, "BROWSE MODS", "Find and install mods from GameBanana.");
             PaintCard(g, "act:setup", x + (cardW + gap), cardY, cardW, cardH, 1, _keys && _sel == 1,
-                "PLUGINS", Theme.Text, Theme.Bg, "PLUGINS", "Core plugins and Ultimate Training Modpack.");
+                "TRAINING", Theme.Text, Theme.Bg, "TRAINING & PLUGINS", "Manage Training Modpack and core plugins.");
             // (TRLLZR's mod manager ideas, NOTICE.md: conflicts, updates, shared lists - tools/os_mods.py)
             PaintCard(g, "act:check", x + 2 * (cardW + gap), cardY, cardW, cardH, 2, _keys && _sel == 2,
                 "CHECK", Theme.Text, Theme.Bg, "CONFLICTS & UPDATES", "Files two mods both change, and newer versions on GameBanana.");
@@ -1417,6 +1422,7 @@ namespace OpenSmash.Launcher
                 bool busy = Busy;
                 foreach (var (key, label) in new[] { ("open", "OPEN FOLDER"), ("add", "ADD MOD"), ("remove", "REMOVE"), ("refresh", "REFRESH"), ("rebuild", "REBUILD PLUGINS") })
                 {
+                    if (key == "rebuild" && Portable) continue;
                     string id = $"act:{key}";
                     bool enabled = key == "open" || !busy;
                     if (key == "remove" && _sel < ModActionCount) enabled = false;
@@ -1573,11 +1579,11 @@ namespace OpenSmash.Launcher
         void PaintSetupModding(Graphics g, int W, int H)
         {
             float s = _s, x = Gutter * s, cw = W - 2 * x;
-            PaintSectionHead(g, "02 / MODS", "PLUGINS");
+            PaintSectionHead(g, "02 / MODS", "TRAINING & PLUGINS");
 
             {
                 var st = PushReveal(g, 0);
-                Theme.DrawWrapped(g, "Prepare verified core plugins or switch Ultimate Training Modpack v7.1.1 on or off. Missing game hooks require an explicit rebuild.",
+                Theme.DrawWrapped(g, "Turn Training Modpack on or off, then choose Play with mods.",
                     FB(16 * s), A(Theme.Muted), x, ContentTop * s - 4 * s, cw, 52 * s);
                 PopFade(g, st);
             }
@@ -1788,7 +1794,7 @@ namespace OpenSmash.Launcher
             if (IsArenaTab(tab) && _arenaSettings == null && !_arenaSettingsBusy && !_arenaSettingsFailed && _arenaState.Kind != OpenSmash.Core.Arena.ArenaStateKind.Installing)
                 _ = ArenaLoadSettings();
 
-            _volTrackValid = false;
+            _sliderWidth = 0;
             Font valueFont = FM(13 * s);
             float valueSpacing = 13 * s * 0.06f;
             float longestValue = 0;
@@ -1856,7 +1862,7 @@ namespace OpenSmash.Launcher
                         _editRects[set.Key] = new Rectangle((int)ctlX, (int)cy, (int)ctlW, (int)ctlH);
                     if (set.Slider)
                     {
-                        if (inView) PaintVolume(g, ctlX, cy, ctlW, ctlH);
+                        if (inView) PaintSlider(g, set.Key, ctlX, cy, ctlW, ctlH);
                     }
                     else
                     {
@@ -1884,7 +1890,7 @@ namespace OpenSmash.Launcher
                         }
                         else if (!set.Text && set.Key is not ("theme_save" or "theme_reset") && !ArenaButtonRow(set))   // (buttons, not lists: no arrow)
                         {
-                            float chx = ctlX + ctlW - 32 * s, chy = cy + ctlH / 2, ca = 4.5f * s, dir = isOpen ? -1 : 1;
+                            float chx = ctlX + ctlW - 32 * s, chy = cy + ctlH / 2, ca = 4.5f * s, dir = isOpen || _expandedSettings.Contains(set.Key) ? -1 : 1;
                             using (var pen = new Pen(A(isOpen ? Theme.Accent : Theme.Mix(Theme.Muted, Theme.Text, fh)), Math.Max(1.2f, 1.6f * s)))
                                 g.DrawLines(pen, new[] { new PointF(chx - ca, chy - ca * 0.5f * dir), new PointF(chx, chy + ca * 0.5f * dir), new PointF(chx + ca, chy - ca * 0.5f * dir) });
                         }
@@ -1892,7 +1898,7 @@ namespace OpenSmash.Launcher
                     if (enabled && inView)
                     {
                         AddHit(id, x, Math.Max(ry, listTop), cw, Math.Min(ry + rowH, listTop + viewH) - Math.Max(ry, listTop));
-                        if (set.Slider) AddHit("vol:" + set.Key, ctlX, cy, ctlW, ctlH);
+                        if (set.Slider) AddHit("slider:" + set.Key, ctlX, Math.Max(cy, listTop), ctlW, Math.Min(cy + ctlH, listTop + viewH) - Math.Max(cy, listTop));
                         else AddHit(id + ":dd", ctlX, cy, ctlW, ctlH);
                     }
                     HLine(g, x, x + cw, ry + rowH);
@@ -2117,7 +2123,7 @@ namespace OpenSmash.Launcher
             {
                 case "checking": status = "CHECKING GITHUB\u2026"; color = Theme.Muted; break;
                 case "updating": status = "UPDATING OPENSMASH\u2026"; color = Theme.Accent; break;
-                case "available": status = _updateBehind == 1 ? "1 NEW COMMIT" : UiLocale.Interpolate($"{_updateBehind} NEW COMMITS"); color = Theme.Accent; break;
+                case "available": status = Portable ? "UPDATE AVAILABLE" : _updateBehind == 1 ? "1 NEW COMMIT" : UiLocale.Interpolate($"{_updateBehind} NEW COMMITS"); color = Theme.Accent; break;
                 case "uptodate": status = "UP TO DATE"; color = Theme.Text; break;
                 case "error": status = "COULD NOT CHECK"; color = Theme.Muted; break;
                 default: status = "NOT CHECKED YET"; color = Theme.Dim; break;
@@ -2125,11 +2131,13 @@ namespace OpenSmash.Launcher
             Theme.Label(g, status, FD(34 * s), A(color), x + pad, listTop + 38 * s, 34 * s, 0.34f * s);
             float ty = listTop + 90 * s;
             string message = string.IsNullOrEmpty(_updateMessage) ? "Check GitHub for a newer version of OpenSmash. Play is paused while an update installs." : _updateMessage;
+            if (Portable && message.StartsWith("Available ", StringComparison.Ordinal))
+                message = UiLocale.Format("Version {0} is available.", message["Available ".Length..].Split(' ')[0]);
             Theme.DrawWrapped(g, message, FB(15 * s), A(Theme.Muted), x + pad, ty, cwIn - pad * 2, 64 * s);
             if (!string.IsNullOrEmpty(_updateDetail)) Theme.DrawWrapped(g, _updateDetail, FB(13 * s), A(Theme.Dim), x + pad, ty + 70 * s, cwIn - pad * 2, 54 * s);
             // (the three versions a report asks for: OpenSmash.Core.VersionInfo; the game's Esc menu shows them too)
-            Theme.Label(g, OpenSmash.Core.VersionInfo.Line(_repo), FM(12 * s), A(Theme.Dim), x + pad, listTop + ch - 110 * s, 16 * s, 12 * s * 0.08f);
-            if (_updateLocal.Length > 0 || _updateHead.Length > 0)
+            if (!Portable) Theme.Label(g, OpenSmash.Core.VersionInfo.Line(_repo), FM(12 * s), A(Theme.Dim), x + pad, listTop + ch - 110 * s, 16 * s, 12 * s * 0.08f);
+            if (!Portable && (_updateLocal.Length > 0 || _updateHead.Length > 0))
             {
                 Font vf = FM(12 * s);
                 string versions = UiLocale.Interpolate($"THIS COPY  {(_updateLocal.Length > 0 ? ShortCommit(_updateLocal) : "?")}   \u00B7   GITHUB  {(_updateHead.Length > 0 ? ShortCommit(_updateHead) : "?")}");
@@ -2140,13 +2148,16 @@ namespace OpenSmash.Launcher
             bool showApply = _updateState == "available" || _updateApplying;
             float xApply = x + cwIn - pad - wApply;
             float xBuild = x + pad;
-            float xCheck = showApply ? xApply - gap - wCheck : xBuild + wBuild + gap;
+            float xCheck = showApply ? xApply - gap - wCheck : Portable ? xApply + wApply - wCheck : xBuild + wBuild + gap;
             bool canBuild = !Busy && !_updateChecking && !_updateApplying;
             bool canCheck = !_updateChecking && !_updateApplying;
-            Theme.ButtonAnimated(g, _maintenanceBuildUi ? "BUILDING\u2026" : "BUILD GAME + LAUNCHER",
-                xBuild, by, wBuild, bh, s, true, Hov("update:build", canBuild && _hover == "update:build"), canBuild, 11 * s, _alpha,
-                press: Press("update:build"));
-            if (canBuild) AddHit("update:build", xBuild, by, wBuild, bh);
+            if (!Portable)
+            {
+                Theme.ButtonAnimated(g, _maintenanceBuildUi ? "BUILDING\u2026" : "BUILD GAME + LAUNCHER",
+                    xBuild, by, wBuild, bh, s, true, Hov("update:build", canBuild && _hover == "update:build"), canBuild, 11 * s, _alpha,
+                    press: Press("update:build"));
+                if (canBuild) AddHit("update:build", xBuild, by, wBuild, bh);
+            }
             Theme.ButtonAnimated(g, _updateState == "checking" ? "CHECKING\u2026" : "CHECK FOR UPDATE", xCheck, by, wCheck, bh, s, false, Hov("update:check", canCheck && _hover == "update:check"), canCheck, 12 * s, _alpha, press: Press("update:check"));
             if (canCheck) AddHit("update:check", xCheck, by, wCheck, bh);
             bool canApply = _updateState == "available" && !_updateApplying && !_updateChecking;
@@ -2234,27 +2245,26 @@ namespace OpenSmash.Launcher
             PopFade(g, st);
         }
 
-        void PaintVolume(Graphics g, float ctlX, float cy, float ctlW, float ctlH)
+        void PaintSlider(Graphics g, string key, float ctlX, float cy, float ctlW, float ctlH)
         {
             float s = _s;
-            int vol = 100;
-            int.TryParse(_iniValues.GetValueOrDefault("volume", "100"), out vol);
-            vol = Math.Clamp(vol, 0, 100);
-            float pad = 16 * s, labelW = 52 * s;
+            bool delay = key == "online_delay";
+            string value = _iniValues.GetValueOrDefault(key, "");
+            int position = delay ? OpenSmash.Core.OnlineDelay.Parse(value) : int.TryParse(value, out int v) ? Math.Clamp(v, 0, 100) : 100;
+            float fraction = delay ? (position + 1f) / (OpenSmash.Core.OnlineDelay.Max + 1) : position / 100f;
+            string label = delay ? YuzuRoomForm.DelayLabel(position) : position + "%";
+            float pad = 16 * s, labelW = (delay ? 96 : 68) * s;
             float trackX = ctlX + pad;
             float trackW = Math.Max(20 * s, ctlW - pad - labelW - 8 * s);
             float trackH = Math.Max(3 * s, 4 * s);
             float mid = cy + ctlH / 2;
-            _volTrackX = trackX;
-            _volTrackW = trackW;
-            _volTrackY = cy;
-            _volTrackH = ctlH;
-            _volTrackValid = true;
+            _sliderX = trackX;
+            _sliderWidth = trackW;
             using (var b = new SolidBrush(A(White(40)))) g.FillRectangle(b, trackX, mid - trackH / 2, trackW, trackH);
-            using (var b = new SolidBrush(A(Theme.Accent))) g.FillRectangle(b, trackX, mid - trackH / 2, trackW * vol / 100f, trackH);
-            float r = 7 * s, tx = trackX + trackW * vol / 100f;
+            using (var b = new SolidBrush(A(Theme.Accent))) g.FillRectangle(b, trackX, mid - trackH / 2, trackW * fraction, trackH);
+            float r = 7 * s, tx = trackX + trackW * fraction;
             using (var b = new SolidBrush(A(Theme.Text))) g.FillEllipse(b, tx - r, mid - r, r * 2, r * 2);
-            Theme.Label(g, vol.ToString(), FM(13 * s), A(Theme.Text), ctlX + ctlW - labelW - 10 * s, cy, ctlH, 13 * s * 0.04f, StringAlignment.Far, labelW);
+            Theme.Label(g, label, FB(14 * s, true), A(Theme.Text), ctlX + ctlW - labelW - 10 * s, cy, ctlH, 13 * s * 0.04f, StringAlignment.Far, labelW);
         }
 
         void PaintDropdown(Graphics g, int H, Setting set, int idx, float fx, float fy, float fw, float fh)

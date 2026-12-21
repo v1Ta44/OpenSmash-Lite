@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
@@ -14,7 +15,7 @@ namespace OpenSmash.Launcher
     {
         /// <summary>the play choices, including direct host/join and Yuzu room</summary>
         static string[] PlayChoices => OpenSmash.Core.YuzuRoomSettings.Supported
-            ? new[] { "play:vanilla", "play:mods", "play:hostjoin", "play:yuzu" }
+            ? new[] { "play:vanilla", "play:yuzu", "play:mods", "play:hostjoin" }
             : new[] { "play:vanilla", "play:mods", "play:hostjoin" };
 
         static int PlayColumns => 2;
@@ -24,7 +25,7 @@ namespace OpenSmash.Launcher
             if (Busy) return;
             if (!_built)
             {
-                UiLocale.Message("The game is not built yet. Run the installer first.", "OpenSmash");
+                UiLocale.Message(Portable ? "Game files are missing. Verify the portable installation." : "The game is not built yet. Run the installer first.", "OpenSmash");
                 return;
             }
             GoView("play");
@@ -81,20 +82,26 @@ namespace OpenSmash.Launcher
             float gap = 18 * s, cw = (W - 2 * x - gap * (cols - 1)) / cols, ch = 200 * s;
             PaintSectionHead(g, "01 / PLAY", "PLAY");
             var choices = PlayChoices;
+            string mode = _iniValues.GetValueOrDefault("lobby", "offline") switch
+            {
+                "offline" => "OFFLINE",
+                "yuzu" => "YUZU / EDEN",
+                _ => "ONLINE"
+            };
             for (int i = 0; i < choices.Length; i++)
             {
                 string id = choices[i];
                 bool selected = _keys && i == _sel && !_hover.StartsWith("play:");
                 var (badge, title, desc) = id switch
                 {
-                    "play:vanilla" => ("VANILLA", "PLAY VANILLA", "The game as it is: your mods stay off."),
-                    "play:mods" => ("MODS", "PLAY MODDED", "The game with your enabled mods."),
-                    "play:hostjoin" => ("FRIENDS", "HOST / JOIN", "A private room by code, with your mods."),
-                    _ => ("YUZU", "YUZU ROOM", "Connect to a yuzu / Eden room server by address and port."),
+                    "play:vanilla" => (mode, "PLAY VANILLA", "Start the original game with all mods off."),
+                    "play:mods" => (mode, "PLAY WITH MODS", "Use enabled mods. Manage training under Mods & Training."),
+                    "play:hostjoin" => ("FRIENDS", "HOST / JOIN", "Create or join a private room with a code."),
+                    _ => ("ONLINE", "YUZU / EDEN", "Enter a room address or connect later in the game."),
                 };
                 bool live = !Busy;
                 PaintCard(g, live ? id : "", x + (i % cols) * (cw + gap), y + 16 * s + (i / cols) * (ch + gap), cw, ch, i, selected,
-                    badge, id == "play:mods" ? Theme.Accent : Color.Empty, Theme.Text, title, desc, wrap: cols > 2, number: (i + 1).ToString("00"));
+                    badge, i < 2 ? Theme.Accent : Color.Empty, Theme.Text, title, desc, wrap: true, number: (i + 1).ToString("00"));
             }
         }
     }

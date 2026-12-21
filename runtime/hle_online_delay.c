@@ -21,27 +21,59 @@
 
 #define DELAY_MAX 25
 
-static volatile LONG last_auto = -1;   /* the game's own choice at the last set-up, for the menu */
-
-/* -1: auto (the game's), else 0..25 */
 int online_delay_setting(void) {
-    char line[32] = "";
+    char line[32];
     if (!settings_line_read(config_path(CONFIG_ONLINE_DELAY), line, sizeof line) || !line[0]) return -1;
-    if (line[0] < '0' || line[0] > '9') return -1;
-    int v = atoi(line);
-    return v < 0 ? -1 : v > DELAY_MAX ? DELAY_MAX : v;
+    int value = 0;
+    for (const char *p = line; *p; ++p) {
+        if (*p < '0' || *p > '9') return -1; /* auto or invalid */
+        value = value * 10 + (*p - '0');
+        if (value > DELAY_MAX) value = DELAY_MAX;
+    }
+    return value;
 }
 
+static volatile LONG last_auto = -1;
 int online_delay_last_auto(void) { return (int)last_auto; }
+
+/* YW_LDN and Native Arena share this game step. Some sessions skip the setter.
+ * Remember the unmodified byte before overriding it, so switching back to Auto
+ * can restore it even if the next setup reuses the same step. State 4 is the
+ * fight. Freeze the selection until the next setup (states 0..3). */
+static int apply_delay(u64 self, int state, int game, int setter) {
+    int want, effective = game;
+    if (net_backend && net_backend == net_backend_candidate) {
+        static u64 previous;
+        static int locked, choice = -1, automatic;
+        if (previous != self) {
+            previous = self;
+            choice = -1;
+            locked = 0;
+        }
+        if (setter || game != choice) automatic = game;
+        if (!locked || state < 4) {
+            choice = online_delay_setting();
+            if (state == 4) InterlockedExchange(&last_auto, automatic);
+        }
+        if (setter) InterlockedExchange(&last_auto, automatic);
+        locked = state >= 4;
+        want = choice;
+        effective = choice < 0 ? automatic : choice;
+    } else {
+        if (setter) InterlockedExchange(&last_auto, game);
+        want = online_delay_setting();
+        if (want >= 0) effective = want;
+    }
+    if (effective != game) st8(self + 0x41, (u8)effective);
+    return want;
+}
 
 /* signature: 16 words, sha256 c50efee7642ad370 */
 HLE_WRAP(71016cc940) {
     u64 self = c->x[0];
     f_71016cc940_orig(c);
     u8 game = ld8(self + 0x41);
-    InterlockedExchange(&last_auto, game);
-    int want = online_delay_setting();
-    if (want >= 0 && want != game) st8(self + 0x41, (u8)want);
+    int want = apply_delay(self, ld8(self + 0x62), game, 1);
     /* (a line when the choice changes, not at every call) */
     static int logged_game = -1, logged_want = -2;
     static long calls;
@@ -471,8 +503,8 @@ HLE_WRAP(71016d7730) {
     static long calls;
     if (verbose < 0) { const char *v = getenv("SSBU_NET_DELAY_LOG"); verbose = v && v[0] == '1'; }
     u8 state = ld8(self + 0x62), game = ld8(self + 0x41);
-    int want = online_delay_setting();
-    if (want >= 0 && want != game) st8(self + 0x41, (u8)want);
+    int want = apply_delay(self, state, game, 0);
+    game = ld8(self + 0x41);   /* report the delay the original step will read */
     calls++;
     if (state != logged_state || game != logged_delay || (verbose && calls % 600 == 0)) {
         logged_state = state; logged_delay = game;
