@@ -22,8 +22,8 @@ namespace OpenSmash.Launcher
     // ============================================================================
     static class ProjectSetup
     {
-        public const string Repo = "OpenSmash-Ultimate/OpenSmash-Ultimate";
-        public const string MainZipUrl = "https://codeload.github.com/" + Repo + "/zip/refs/heads/main";
+        public static string Repo => OpenSmash.Core.Releases.Repo;
+        public static string MainZipUrl => "https://codeload.github.com/" + Repo + "/zip/refs/heads/main";
 
         // The ZIP a new folder is made from: the latest release's (what Update follows on the release channel), or
         // main's while there is none or when OPENSMASH_UPDATE_CHANNEL=main asks for it. Before this, a new player got
@@ -61,6 +61,7 @@ namespace OpenSmash.Launcher
 
         public static async Task<LatestRelease> LatestReleaseAsync(HttpClient? client = null, CancellationToken outer = default)
         {
+            if (Repo.Length == 0) return new LatestRelease(null, false, "Configure OPENSMASH_REPO for Lite.");
             client ??= DownloadClient;
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(outer);
             limit.CancelAfter(TimeSpan.FromSeconds(20));   // (the download client waits up to 30 minutes: not for this)

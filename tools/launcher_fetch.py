@@ -23,6 +23,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import platform
 import shutil
 import subprocess
@@ -32,7 +33,10 @@ import urllib.request
 import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPO = "OpenSmash-Ultimate/OpenSmash-Ultimate"
+REPO = os.getenv("OPENSMASH_REPO", "").strip()
+if (not re.fullmatch(r"[\w-]+/[\w.-]+", REPO)
+        or REPO.lower().rstrip(".").removesuffix(".git") == "opensmash-ultimate/opensmash-ultimate"):
+    REPO = ""
 LATEST = "https://github.com/" + REPO + "/releases/latest/download/opensmash-release.json"
 ASSET = "https://github.com/" + REPO + "/releases/download/v{version}/{name}"
 PROGRAM = "OpenSmash-Launcher"
@@ -66,6 +70,8 @@ def installed(root, key):
 
 
 def download(url):
+    if not REPO:
+        raise Error("Set OPENSMASH_REPO to a Lite owner/repo")
     if not url.startswith("https://github.com/"):
         raise Error(f"not a GitHub address: {url}")
     req = urllib.request.Request(url, headers={"User-Agent": "OpenSmash-launcher-fetch"})

@@ -379,6 +379,28 @@ static class Program
             Check(Updater.Channel(root) == "testing", "testing kept");
             Updater.WriteLobby(r, root);
             Check(File.ReadAllText(Path.Combine(root, "config", "official_lobby.txt")).Trim() == "lobby.example:1", "official lobby written");
+            // ---- Lite repo decoupling & PortableUpdate detection
+            string prevRepo = Environment.GetEnvironmentVariable("OPENSMASH_REPO");
+            Environment.SetEnvironmentVariable("OPENSMASH_REPO", null);
+            Check(Releases.Repo == "", "empty Releases.Repo when OPENSMASH_REPO is unset");
+            Environment.SetEnvironmentVariable("OPENSMASH_REPO", "OpenSmash-Ultimate/OpenSmash-Ultimate");
+            Check(Releases.Repo == "", "Releases.Repo rejects upstream repo");
+            Environment.SetEnvironmentVariable("OPENSMASH_REPO", "OpenSmash-Ultimate/OpenSmash-Ultimate.git");
+            Check(Releases.Repo == "", "Releases.Repo rejects upstream .git repo");
+            Environment.SetEnvironmentVariable("OPENSMASH_REPO", "example/OpenSmash-Lite");
+            Check(Releases.Repo == "example/OpenSmash-Lite", "Releases.Repo accepts Lite repo");
+            Environment.SetEnvironmentVariable("OPENSMASH_REPO", prevRepo);
+            string pEmpty = Path.Combine(dir, "portable-empty");
+            Directory.CreateDirectory(pEmpty);
+            Check(!PortableUpdate.IsPortable(pEmpty), "empty dir is not portable");
+            string pManifest = Path.Combine(dir, "portable-manifest");
+            Directory.CreateDirectory(pManifest);
+            File.WriteAllText(Path.Combine(pManifest, "portable-manifest.json"), "{}");
+            Check(PortableUpdate.IsPortable(pManifest), "portable-manifest.json marks portable");
+            string pUpdate = Path.Combine(dir, "portable-update");
+            Directory.CreateDirectory(Path.Combine(pUpdate, "portable"));
+            File.WriteAllText(Path.Combine(pUpdate, "portable", "update.json"), "{}");
+            Check(PortableUpdate.IsPortable(pUpdate), "portable/update.json marks portable");
             // ---- the official lobby: a DNS name, the release's or the variable's when there is one
             string was = Environment.GetEnvironmentVariable("SSBU_OFFICIAL_LOBBY");
             Environment.SetEnvironmentVariable("SSBU_OFFICIAL_LOBBY", null);

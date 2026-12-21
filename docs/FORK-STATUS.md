@@ -1,5 +1,32 @@
 # OpenSmash-Lite 实测状态
 
+## 2026-12-21 Lite 便携测试包与 GitHub Releases 更新验收
+
+已在 `D:\opensmash\OpenSmash-Lite` 内完成 `tools/packager/`、`OpenSmash.Core/PortableUpdate.cs`、`PortableLauncher.cs` 及上游解耦改造，并完成本地测试、端到端模拟升级与轻量发布物审计。未修改 `D:\OpenSmash-Packager`、`D:\opensmash\OpenSmash-Ultimate` 或只读参考目录，未执行 `git push`，`upstream` 推送保持 `DISABLED`。
+
+| 验证项 | 实际结果 |
+| --- | --- |
+| `tests/test_lite_packager.py` | 12 passed，0 failed（含新增外壳 `OpenSmash.exe` 替换、ABI 失败回滚及 `running-*.exe` 清理测试） |
+| 16 组 Python 回归套件 | 158 ran，OK（skipped=2）；涵盖 `test_game_dll`、`test_runtime_fetch`、`test_lite_pipeline`、`test_lite_presets`、`test_yuzu_client`、`test_yuzu_launcher`、`test_standalone_defaults`、`test_m2b_cleanup`、`test_native_arena`、`test_launcher_fetch`、`test_make_release`、`test_codec_libs`、`test_launcher_old_copy_update`、`test_launcher_defaults`、`test_skyline_outdated`、`test_plugin_dll_bind` |
+| `test_linux_installer.UpdateTests` | 8 passed，0 failed（含空 `LITE_REPO` 安全跳过） |
+| `test_installer.InstallerDecisionTests` 6 项更新用例 | 6 passed，0 failed（含无仓库/指向上游仓库安全跳过） |
+| `OpenSmash.Core.Tests` (Release) | 636 passed，0 failed（新增 7 项仓库解耦与 `PortableUpdate.IsPortable` 检查） |
+| `LauncherYuzuUiTests` (Release) | 31 checks passed |
+| `runtime_compile_check.py --game-dll` | 通过，`ssbu.exe` 4.5 MB 加载 `ssbu_game.dll` 0.1 MB（interface 1，480 runtime functions bound，1 hook slot，0 NROs） |
+| 隐私与公开审计 | `dist/private/Lite-1.0.0` `privacy` 通过（`{"ok": true, "findings": []}`），初始构建校验 `3698` 项全通过；`dist/releases/2.0.0` 通过 `tools.packager audit`（`['launcher', 'presets', 'runtime']`） |
+| 本地 `OPENSMASH_RELEASE_DIR` v1→v2 闭环演练 | 已在临时副本 `build/lite-smoke` 与 `build/lite-shell-smoke` 验证 `1.0.0 → 2.0.0` 升级、`check-result.json`（`game_library: true`、`yuzu_client: true`、`standard_plugins: 5`）、`verify`（`3626` checked、`72` mutable skipped、`0` failures）；演练后已清理临时副本释放约 21.2 GB |
+
+说明：`tests/test_weblauncher.py` 有 4 项与 Lite 离线默认（`off`/`offline` vs 上游 `auto`/`public`）相关的既有差异，`tests/test_installer.py` 的 `test_update_game_build_checks_prerequisites_before_build` 受本机既有 `deps/msvc/windowsmash.json` 影响，`tests/test_linux_installer.py` 的 `test_pick_llvm_bin` 为 Windows 无 Linux LLVM 环境既有报错；均未通过削弱生产安全约束来强行掩盖。
+
+保留产物：
+- `build/lite-split/`（隔离 `--game-dll` 构建产物，不替换开发用 `build/ssbu.exe`）
+- `dist/private/Lite-1.0.0/`（完整便携测试包 v1.0.0；于最终 `Releases.cs`/`portable_update.py` 加固提交前生成，如需同步最新外壳与核心代码可重新执行 `portable` 命令）
+- `dist/releases/2.0.0/`（将在本地提交后基于最新 HEAD 重新导出并通过 `audit`）
+
+待后续配置/验证：
+- 在 `portable/update.json` 或环境变量 `OPENSMASH_REPO` 中填入用户自己的 GitHub `owner/repo`；
+- 将 `dist/releases/<version>/` 下的清单、`SHA256SUMS` 与 ZIP 上传至对应 GitHub Release 做一次真实在线拉取验证。
+
 ## 2026-12-21 Native Arena 集成验收
 
 本节记录当前 Native Arena 改动的结果。下方旧状态保留为历史记录。

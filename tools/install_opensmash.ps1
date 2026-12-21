@@ -168,8 +168,10 @@ $ZstdCheck = 'import sys, importlib.util as u; sys.exit(0 if u.find_spec(''zstan
 # tomllib is Python 3.11's; on 3.10 the tomli package (paramconfig.py reads mods' config_param.toml with it)
 $TomlCheck = 'import sys, importlib.util as u; sys.exit(0 if sys.version_info >= (3, 11) or u.find_spec(''tomli'') else 1)'
 # where updates come from: this repository's branch
-$RepoOwner = 'OpenSmash-Ultimate'
-$RepoName = 'OpenSmash-Ultimate'
+$LiteRepo = ([string]$env:OPENSMASH_REPO).Trim()
+$PortableLite = (Test-Path -LiteralPath (Join-Path $Root 'portable-manifest.json')) -or (Test-Path -LiteralPath (Join-Path $Root 'portable\update.json'))
+if ($LiteRepo -notmatch '^[a-z0-9][a-z0-9-]{0,38}/[a-z0-9_][a-z0-9_.-]{0,99}$' -or $LiteRepo -match '^OpenSmash-Ultimate/OpenSmash-Ultimate(\.git)?\.*$') { $LiteRepo = '' }
+$RepoOwner, $RepoName = $LiteRepo.Split('/')
 $UpdateBranch = 'main'
 # OpenSmash.exe built from main (.github/workflows/launcher-main.yml), with OpenSmash.exe.sha256 beside it: the
 # launcher a copy that follows main takes when it cannot rebuild its own (no .NET SDK). Without it such a copy kept the
@@ -943,6 +945,7 @@ function Get-MissingSourceFiles {
 }
 
 function Step-Update {
+    if ($PortableLite -or -not $LiteRepo) { Write-Warn 'Source update skipped. Use the Lite portable updater or configure OPENSMASH_REPO.'; return $false }
     <# Brings this folder to the newest commit of GitHub's branch. $true when files changed. #>
     Write-Step '[1/10] Get the newest OpenSmash'
     if ($NoUpdate) { Write-Info 'not checking (-NoUpdate)'; return $false }
@@ -1985,6 +1988,7 @@ function Invoke-UpdateGameBuild {
 
 # ---- step 10: shaders --------------------------------------------------------------------------------------------
 function Update-LauncherExe {
+    if ($PortableLite -or -not $LiteRepo) { Write-Warn 'Source update skipped. Use the Lite portable updater or configure OPENSMASH_REPO.'; return $false }
     <# OpenSmash.exe never replaced itself: v0.3.0-alpha.1 and alpha.2 have no updater, alpha.3 and later fetch the
        source only, and only a PC with the .NET SDK rebuilds one. So, on a copy that follows the versioned releases,
        an OpenSmash.exe that is not the latest release's is swapped for it here, checked against the SHA-256 published
@@ -2049,7 +2053,8 @@ function Step-Launcher {
         try { & (Join-Path $Root 'tools\build_launcher.ps1'); if (Test-Path -LiteralPath $exe) { Write-Info 'launcher: OpenSmash.exe built'; return } }
         catch { Write-Warn "launcher: the build stopped ($($_.Exception.Message)); trying the release" }
     }
-    $base = 'https://github.com/OpenSmash-Ultimate/OpenSmash-Ultimate/releases/latest/download'
+    if (-not $LiteRepo) { Write-Warn 'Set OPENSMASH_REPO to the Lite owner/repo.'; return }
+    $base = "https://github.com/$LiteRepo/releases/latest/download"
     try {
         $sum = ((Get-Text "$base/OpenSmash.exe.sha256") -split '\s+')[0].Trim().ToLower()
         if ($sum -notmatch '^[0-9a-f]{64}$') { throw 'no checksum published' }
@@ -2084,6 +2089,7 @@ function Step-Shaders {
 }
 
 function Main {
+    if ($PortableLite) { Write-Warn 'Use OpenSmash.exe --lite-update for portable installations.'; return 0 }
     $log = Join-Path $Root 'install.log'
     try { Start-Transcript -Path $log -Append | Out-Null } catch { }
     try {

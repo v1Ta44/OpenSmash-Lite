@@ -239,7 +239,9 @@ class WindowsLink(made_up.Folder):
             made_up.write(self.module / name, 'object\n')
         self.flags = ['/nologo', '/arch:AVX2', '-mfma', '/I', str(self.runtime)]   # cc.GAME_CFLAGS
         self.rt_flags = self.flags + ['/DSSBU_HAVE_SDL3']   # cc.CFLAGS
-        for patch in (mock.patch.object(cc, 'CLANG', self.cc.name), mock.patch.object(cc, 'GAME_CFLAGS', self.flags),
+        # Do not compile the developer's optional Vulkan shim with the mock compiler.
+        for patch in (mock.patch("glslang_lib.have", return_value=False),
+                      mock.patch.object(cc, 'CLANG', self.cc.name), mock.patch.object(cc, 'GAME_CFLAGS', self.flags),
                       mock.patch.object(cc, 'ISA', 'avx2'), mock.patch.object(cc, 'CFLAGS', self.rt_flags),
                       mock.patch.object(cc, 'RUNTIME', str(self.runtime)), mock.patch.object(cc, 'SDL3_DLL', None),
                       mock.patch.object(cc, 'CHECK_CFLAGS', ['/nologo', '/I', str(self.runtime)]), self.cc.patch()):

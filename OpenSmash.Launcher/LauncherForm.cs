@@ -41,8 +41,8 @@ namespace OpenSmash.Launcher
         static readonly HttpClient _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
         static LauncherForm() { _httpClient.DefaultRequestHeaders.Add("User-Agent", "OpenSmash-Launcher/1.0"); }
 
-        const string UpdateRepo = "OpenSmash-Ultimate/OpenSmash-Ultimate";
-        const string UpdateApi = "https://api.github.com/repos/" + UpdateRepo;
+        static string UpdateRepo => OpenSmash.Core.Releases.Repo;
+        static string UpdateApi => "https://api.github.com/repos/" + UpdateRepo;
 
         // ---------------------------------------------------------------------------
         // Paths & state
@@ -323,9 +323,10 @@ namespace OpenSmash.Launcher
             Shown += async (s, e) =>
             {
                 if (preview) return; // UI tests render without startup tasks or network access.
-                if (TryResumePendingLauncherBuild()) return;
+                if (Portable) _ = CheckForUpdatesAsync(true);
+                else if (TryResumePendingLauncherBuild()) return;
                 AskShadersIfNeeded();
-                _ = EnsureOwnPythonAsync();   // (not awaited: the launcher does not wait for pip, nor stop if it fails)
+                if (!Portable) _ = EnsureOwnPythonAsync();   // (not awaited: the launcher does not wait for pip, nor stop if it fails)
                 UpdateMods();
                 ScanForNewMods();
                 // (an online_server.txt without a line: the official lobby, the default - OpenSmash.Core.OnlineSettings)
@@ -882,6 +883,20 @@ namespace OpenSmash.Launcher
             Invalidate();
             try
             {
+                if (Portable)
+                {
+                    _updateMessage = await OpenSmash.Core.PortableUpdate.RunAsync(_repo, false);
+                    bool available = _updateMessage.StartsWith("Available ") || _updateMessage == "Pending update";
+                    _updateState = available ? "available" : "uptodate";
+                    _updateBehind = available ? 1 : 0;
+                    return;
+                }
+                if (OpenSmash.Core.Updater.Off || (UpdateRepo.Length == 0 && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OPENSMASH_RELEASE_DIR"))))
+                {
+                    _updateState = "uptodate";
+                    _updateMessage = "Lite updates disabled or no repository configured.";
+                    return;
+                }
                 if (ReleaseMode) { await CheckReleaseAsync(); return; }   // (v0.5.0: the release channel)
                 string local = await Task.Run(FindLocalCommit);
                 _updateLocal = local;
@@ -1250,6 +1265,26 @@ namespace OpenSmash.Launcher
             bool fromPrompt = _updatePrompt;
             if (fromPrompt && _updateDontShow) SaveUpdatePromptPreference(false);
             _updatePrompt = false;
+            if (Portable)
+            {
+                _updateApplying = true;
+                SetLoad("UPDATING OPENSMASH LITE", -1);
+                try
+                {
+                    _updateMessage = await OpenSmash.Core.PortableUpdate.RunAsync(_repo, true);
+                    if (File.Exists(Path.Combine(_repo, "portable", "updates", "pending.json")))
+                    {
+                        _updateApplying = false;
+                        if (Environment.GetEnvironmentVariable("OPENSMASH_PORTABLE") != "1")
+                            UiLocale.Message("Restart OpenSmash.exe to finish the Lite update.", "OpenSmash Lite");
+                        Close();
+                    }
+                }
+                catch (Exception ex) { _updateState = "error"; _updateMessage = ShortError(ex.Message); }
+                finally { _updateApplying = false; ClearLoad(); Invalidate(); }
+                return;
+            }
+            if (OpenSmash.Core.Updater.Off || UpdateRepo.Length == 0) return;
             _updateApplying = true;
             _updateState = "updating";
             _updateMessage = "Updating OpenSmash\u2026";
@@ -1444,7 +1479,7 @@ namespace OpenSmash.Launcher
         {
             if (IsGitCheckout(_repo))   // (git refuses a checkout with a changed file: git updates it)
                 throw new InvalidOperationException("This folder is a git checkout from before WindowSmash became OpenSmash-Ultimate. Update it with git: "
-                    + "git remote set-url origin https://github.com/OpenSmash-Ultimate/OpenSmash-Ultimate.git, git fetch origin, then git reset --hard origin/main "
+                    + "check your configured Lite remote "
                     + "(WindowSmash's last commits are not in OpenSmash-Ultimate, so git pull cannot fast-forward; files git does not track, such as your game files, builds and save, stay).");
             string at = Regex.IsMatch(_updateHead, "^[0-9a-fA-F]{40}$") ? _updateHead : "main";
             byte[] body = await _httpClient.GetByteArrayAsync($"https://raw.githubusercontent.com/{UpdateRepo}/{at}/tools/install_opensmash.ps1");

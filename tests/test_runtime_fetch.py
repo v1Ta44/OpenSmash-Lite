@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tools'))
@@ -33,6 +34,7 @@ def release(isa='avx2', exe=b'new runtime', bad_hash=False):
 @unittest.skipUnless(os.name == 'nt', 'the prebuilt runtime is for Windows')
 class FetchTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, OPENSMASH_REPO="example/OpenSmash-Lite"))
         self.tmp = tempfile.TemporaryDirectory()
         self.build = self.tmp.name
         for name, data in (('ssbu.exe', b'old runtime'), ('ssbu_game.dll', b'game'), ('isa.txt', b'avx2\nchosen\n')):
@@ -51,7 +53,7 @@ class FetchTests(unittest.TestCase):
         rf.fetch('runtime-v1', self.build, get=get, run_check=lambda exe: (True, ''), log=lambda _l: None)
         self.assertEqual(self.exe(), b'new runtime')
         self.assertTrue(os.path.isfile(os.path.join(self.build, 'ssbu.exe.old')))
-        self.assertTrue(all(u.startswith('https://github.com/OpenSmash-Ultimate/OpenSmash-Ultimate/releases/download/runtime-v1/')
+        self.assertTrue(all(u.startswith('https://github.com/example/OpenSmash-Lite/releases/download/runtime-v1/')
                             for u in asked))
 
     def test_wrong_hash_changes_nothing(self):

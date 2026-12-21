@@ -62,7 +62,8 @@ def means_public_lobby(host):
     (gone: the North American one, the one European one before the regions)."""
     h = (host or "").strip().lower()
     return bool(h) and (h.startswith(OLDER_LOBBIES) or bool(server_region.of_lobby(h)))
-REPO_API = "https://api.github.com/repos/OpenSmash-Ultimate/OpenSmash-Ultimate"
+LITE_REPO = os.getenv("OPENSMASH_REPO", "").strip()
+REPO_API = "https://api.github.com/repos/" + LITE_REPO
 
 
 class Error(Exception):
@@ -767,7 +768,9 @@ class App:
         sys.path.insert(0, os.path.join(TOOLS, "linux"))
         import install_linux as il
         local = local_commit(self.root)
-        if not local:
+        if not re.fullmatch(r"[\w-]+/[\w.-]+", LITE_REPO) or LITE_REPO.lower().rstrip(".").removesuffix(".git") == "opensmash-ultimate/opensmash-ultimate":
+            info = {"state": "unknown", "say": "Set OPENSMASH_REPO for Lite."}
+        elif not local:
             info = {"state": "unknown", "say": "This folder doesn't say which version it is (no git, no tools/source_version.txt)."}
         else:
             head, err = il.api(f"{REPO_API}/commits/main")

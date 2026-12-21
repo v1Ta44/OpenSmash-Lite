@@ -1,0 +1,257 @@
+"""Synthetic portable installations. No network, Nintendo files, or game executable needed."""
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.packager import core, portable_support as support, portable_update as update, release
+
+
+class PortableTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.work = self.root / "portable/updates"
+        self.work.mkdir(parents=True)
+        self.assets = self.root / "release"
+        self.assets.mkdir()
+        self.enterContext(patch.dict(os.environ, OPENSMASH_RELEASE_DIR=str(self.assets),
+                                     OPENSMASH_REPO="", OPENSMASH_UPDATE=""))
+        self.put("portable/update.json", b'{"repo":"","channel":"testing"}')
+        self.user = ["save/slot", "config/launcher.ini", "config/display.ini", "config/controllers.ini",
+                     "config/yuzu_client.json", "online_server.txt", "portable/settings/profile",
+                     "portable/webview-profile/cookie", "mods/mine/plugin.nro", "dump/shadercache/test.spv",
+                     "build/ssbu_game.dll", "build/plugins/training_modpack.dll", update.SHELL]
+        for name in self.user:
+            self.put(name, b"mine")
+        self.files = {name: b"new" for name in update.RUNTIME | update.PRESETS | {update.LAUNCHER, "tools/skyline.py"}}
+        self.files["build/isa.txt"] = b"avx2\n"
+        self.files[update.CATALOG] = json.dumps(dict(schema=1, version="2.0.0", dlls={})).encode()
+        records = []
+        for name in self.files:
+            old = self.files[name] if name == "build/isa.txt" else b"old"
+            self.put(name, old)
+            records.append(dict(path=name, mutable=False, **release.record(old)))
+        update.write(self.root / update.LOCAL, dict(schema=1, version="1.0.0", files=records))
+        self.manifest = dict(schema=2, product="OpenSmash-Lite", commit="a"*40, isa="avx2",
+                             version="2.0.0", channel="testing", assets={})
+        self.publish()
+
+    def put(self, name, data):
+        file = self.root / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+        return file
+
+    def publish(self):
+        for kind in ("launcher", "runtime", "presets"):
+            buf = io.BytesIO()
+            members = []
+            with zipfile.ZipFile(buf, "w") as z:
+                for name, data in self.files.items():
+                    if update.group(name) == kind:
+                        z.writestr(name, data)
+                        members.append(dict(path=name, **release.record(data)))
+            filename = f"lite-{kind}.zip"
+            self.manifest["assets"][kind] = dict(file=filename, files=members, **release.record(buf.getvalue()))
+            (self.assets / filename).write_bytes(buf.getvalue())
+        self.save()
+
+    def save(self):
+        update.write(self.assets / update.MANIFEST, self.manifest)
+
+    def stage(self):
+        return update.stage(self.root, self.work, False)
+
+    def assert_protected(self):
+        for name in self.user:
+            self.assertEqual((self.root / name).read_bytes(), b"mine", name)
+        self.assertTrue(support.verify(self.root)["ok"])
+
+    def test_staged_restart_updates_all_groups_and_verify(self):
+        self.assertIn("Available", self.stage())
+        self.assertEqual((self.root / update.LAUNCHER).read_bytes(), b"old")
+        with patch.dict(os.environ, OPENSMASH_RELEASE_DIR="missing"):
+            result = update.apply(self.root, self.work, lambda r: self.assertEqual((r/"build/ssbu.exe").read_bytes(), b"new"))
+        self.assertEqual(result, "Installed 2.0.0")
+        self.assertEqual(self.stage(), "Up to date")
+        for name, data in self.files.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+        self.assert_protected()
+
+    def test_wrong_abi_rolls_back_everything(self):
+        def reject(root):
+            self.assertEqual((root / "build/ssbu.exe").read_bytes(), b"new")
+            raise RuntimeError("ABI mismatch")
+        self.stage()
+        with self.assertRaisesRegex(RuntimeError, "ABI"):
+            update.apply(self.root, self.work, reject)
+        self.assertEqual((self.root / update.LAUNCHER).read_bytes(), b"old")
+        self.assertEqual((self.root / "build/ssbu.exe").read_bytes(), b"old")
+        self.assertEqual(update.read(self.root / update.LOCAL)["version"], "1.0.0")
+        self.assert_protected()
+
+    def test_interrupted_swap_recovers_before_replay(self):
+        self.stage()
+        update.write(self.work / "rollback.json", [update.LAUNCHER])
+        self.put("portable/updates/" + update.LAUNCHER + ".old", b"old")
+        self.put(update.LAUNCHER, b"interrupted")
+        update.apply(self.root, self.work, lambda _: None)
+        self.assert_protected()
+
+    def test_unchanged_group_not_downloaded(self):
+        for name in update.PRESETS:
+            self.files[name] = b"old"
+        self.publish()
+        (self.assets / "lite-presets.zip").unlink()
+        self.assertNotIn("presets", self.stage())
+        update.apply(self.root, self.work, lambda _: None)
+        self.assert_protected()
+
+    def test_verified_local_plugin_only(self):
+        mod = "training_modpack"
+        dll = f"build/plugins/{mod}.dll"
+        self.user.remove(dll)
+        payload = b"MZ...ssbu_plugin_module"
+        digest = update.sha(payload)
+        stamp = "b"*64
+        self.put(f"build/nro/{mod}/translation.sha256", stamp.encode())
+        self.put("portable/plugin-cache/" + digest + ".dll", payload)
+        self.put(dll + ".portable", b"mine")
+        m = update.read(self.root / update.LOCAL)
+        m["files"].extend(dict(path=name, mutable=False, **release.record(b"mine")) for name in (dll, dll + ".portable"))
+        update.write(self.root / update.LOCAL, m)
+        spec = dict(sha256=digest, translation=stamp)
+        self.files[update.CATALOG] = json.dumps(dict(schema=1, version="2.0.0", dlls={mod: spec})).encode()
+        self.publish()
+        self.stage()
+        update.apply(self.root, self.work, lambda _: None)
+        self.assertEqual((self.root / dll).read_bytes(), payload)
+        self.assert_protected()
+
+    def test_modified_or_extra_data_fails_closed(self):
+        with zipfile.ZipFile(self.assets / "lite-launcher.zip", "a") as z:
+            z.writestr("save/slot", b"lost")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.stage()
+        self.manifest["assets"]["launcher"].update(release.record((self.assets / "lite-launcher.zip").read_bytes()))
+        self.save()
+        with self.assertRaisesRegex(ValueError, "ZIP entries"):
+            self.stage()
+        self.assert_protected()
+
+    def test_bad_targets_rejected_even_if_manifest_is_consistent(self):
+        for name in self.user + ["dump/exefs/main", "keys/prod.keys", "tools/../save/x", "tools/con.py",
+                                 "build/plugins/arcropolis.dll", "tools/a.py:stream", "tools/modmanager/installed.json"]:
+            self.manifest["assets"]["launcher"]["files"][0]["path"] = name
+            self.save()
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.stage()
+        self.assert_protected()
+
+    def test_wrong_channel_isa_and_upstream(self):
+        for key, val in (("channel", "stable"), ("isa", "x86-64-v2")):
+            with patch.dict(self.manifest, {key: val}):
+                self.save()
+                with self.assertRaises(ValueError):
+                    self.stage()
+        with patch.dict(os.environ, OPENSMASH_RELEASE_DIR=""), patch.object(update, "download", side_effect=AssertionError):
+            self.assertIn("Configure", self.stage())
+            for repo in ("OpenSmash-Ultimate/OpenSmash-Ultimate", "https://example.org", "../foo"):
+                with patch.dict(os.environ, OPENSMASH_REPO=repo), self.assertRaises(ValueError):
+                    self.stage()
+
+    def test_git_hub_releases_without_network(self):
+        url = "https://github.com/test/Lite/releases/download/v2/"
+        releases = [{"draft": False, "prerelease": True, "assets": [
+            {"name": p.name, "browser_download_url": url+p.name} for p in self.assets.iterdir()]}]
+        def download(address, limit):
+            if address.startswith("https://api.github.com/repos/test/Lite/"):
+                return json.dumps(releases).encode()
+            self.assertTrue(address.startswith(url))
+            return (self.assets / address.split("/")[-1]).read_bytes()
+        with patch.dict(os.environ, OPENSMASH_RELEASE_DIR="", OPENSMASH_REPO="test/Lite"), patch.object(update, "download", download):
+            self.stage()
+            update.apply(self.root, self.work, lambda _: None)
+        self.assert_protected()
+
+    def test_private_plan_independent_copy_and_resume(self):
+        home = self.root / "private"
+        plan = core.Plan(core.Options(self.root, home, toolchain=False))
+        original = self.put("input", b"original")
+        shell = self.put("shell", b"bootstrap")
+        core.add(plan, original, "tools/skyline.py")
+        core.generated(plan, "online_server.txt", core.DEFAULT_ONLINE_SERVER_TXT)
+        with patch.object(core, "compile_launcher", return_value=shell):
+            with patch.object(core, "verify", side_effect=RuntimeError("interrupted")), self.assertRaises(RuntimeError):
+                core.build(plan, log=lambda _: None)
+            self.put("private.partial/tools/skyline.py", b"tampered")
+            core.build(plan, log=lambda _: None)
+        original.write_bytes(b"changed")
+        self.assertEqual((home / "tools/skyline.py").read_bytes(), b"original")
+        self.assertEqual((home / "online_server.txt").read_bytes().strip(), b"off")
+        self.assertTrue(support.verify(home, strict=True)["ok"])
+
+    def test_private_and_public_audits(self):
+        for name in ("keys/title.keys", "save/x", "config/controllers.ini", "mods/mine/file", "netplay_id.txt"):
+            plan = core.Plan(core.Options(self.root, self.root / "dest"))
+            core.generated(plan, name, "secret")
+            with self.assertRaises(core.PackError):
+                core.audit_privacy(plan)
+        for data in (b"NSO0", b"0"*16+b"NRO0", b"header_key = "+b"0"*32, b"PK\x03\x04", b"abc\0", b"0"*512+b"NCA3"):
+            with self.assertRaises(ValueError):
+                release.audit_file("tools/skyline.py", data)
+        for name in ("build/ssbu_game.dll", "dump/game.nca", "keys/title.keys", "build/plugins/nro_hook.dll"):
+            with self.assertRaises(ValueError):
+                release.audit_file(name, b"data")
+
+    def test_bootstrap_update_and_rollback(self):
+        self.user.remove(update.SHELL)
+        self.put(update.SHELL, b"mine")
+        m = update.read(self.root / update.LOCAL)
+        m["files"].append(dict(path=update.SHELL, mutable=False, **release.record(b"mine")))
+        update.write(self.root / update.LOCAL, m)
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(update.SHELL, b"new-shell")
+        raw = buf.getvalue()
+        (self.assets / "lite-bootstrap.zip").write_bytes(raw)
+        self.manifest["assets"]["bootstrap"] = dict(
+            file="lite-bootstrap.zip",
+            files=[dict(path=update.SHELL, **release.record(b"new-shell"))],
+            **release.record(raw),
+        )
+        self.save()
+
+        self.stage()
+        def reject(root):
+            self.assertEqual((root / update.SHELL).read_bytes(), b"new-shell")
+            raise RuntimeError("ABI mismatch")
+        with self.assertRaisesRegex(RuntimeError, "ABI"):
+            update.apply(self.root, self.work, reject)
+        self.assertEqual((self.root / update.SHELL).read_bytes(), b"mine")
+        self.assertEqual(update.read(self.root / update.LOCAL)["version"], "1.0.0")
+        self.assert_protected()
+
+        self.stage()
+        result = update.apply(self.root, self.work, lambda _: None)
+        self.assertEqual(result, "Installed 2.0.0")
+        self.assertEqual((self.root / update.SHELL).read_bytes(), b"new-shell")
+        self.assertEqual(update.read(self.root / update.LOCAL)["version"], "2.0.0")
+        self.assert_protected()
+        self.assertTrue(list(self.work.glob("running-*.exe")))
+        self.assertEqual(update.apply(self.root, self.work, lambda _: None), "No pending update")
+        self.assertEqual(list(self.work.glob("running-*.exe")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

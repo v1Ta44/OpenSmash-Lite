@@ -423,6 +423,12 @@ def missing_targets(tree, include_seed=False, extra=None):
         seeded = set(targets(SEED, file))
         if file == "hooks.txt":
             seeded.update(("main", int(h.split()[1], 16), *h.split()[2:]) for h in NATIVE_HOOKS)
+        # Only the Training targets verified by the packager against this split build.
+        # Unseen hook requests still follow the ordinary M2-A guard.
+        contract = Path(tree, "build/training-targets.json")
+        if (Path(tree, "portable-manifest.json").is_file() and windows_game_dll(tree)
+                and contract.is_file()):
+            seeded.update(tuple(row) for row in json.loads(contract.read_text(encoding="utf-8"))[file])
         requested = set(targets(p.skyline, file))
         if include_seed:
             requested |= seeded
@@ -1193,8 +1199,14 @@ def dll_current(tree, name, own=None):
     try:
         if own is None:
             own = any(r["module"] == name and r["mod"].startswith("(standard) ") for r in load_record(p).values())
-        return (lines(Path(p.build, name, "translation.sha256")) == [translation_key(p, name, own)]
-                and lines(dll + ".sha256") == [dll_key(tree, name)])
+        if lines(Path(p.build, name, "translation.sha256")) != [translation_key(p, name, own)]:
+            return False
+        # Local compiler paths are part of dll_key. A portable build can move to a
+        # PC with no compiler, so verify the shipped DLL against its content stamp.
+        if Path(tree, "portable-manifest.json").is_file() and Path(dll + ".portable").is_file():
+            if lines(dll + ".portable") == [hashlib.sha256(Path(dll).read_bytes()).hexdigest()]:
+                return True
+        return lines(dll + ".sha256") == [dll_key(tree, name)]
     except OSError:
         return False
 

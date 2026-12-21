@@ -137,7 +137,8 @@ def windows_flags(root, includes, defines, target):
     """The Windows build's flags for one library: the program's own for the instruction set `target`
     (cc.base_cflags), /O2, the library's include folders and defines."""
     import cc
-    flags = [*cc.base_cflags(target), "/O2"]
+    # libvpx assertions otherwise embed the developer checkout path in distributed runtimes.
+    flags = [*cc.base_cflags(target), "/O2", "/clang:-ffile-prefix-map=" + ROOT + "=."]
     for inc in includes:
         flags += ["/I", os.path.join(root, inc) if inc else root]
     return flags + ["/D" + d for d in defines]

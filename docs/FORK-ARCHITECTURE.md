@@ -1,5 +1,16 @@
 # OpenSmash-Lite 架构说明
 
+## 2026-12-21 Lite 便携测试包与 GitHub Releases 更新
+
+新增 `tools/packager/` 模块（`split`、`portable`、`release`、`audit`、`smoke`），将 OpenSmash-Lite 的 Windows 零个人资料便携测试包制作与不含游戏版权数据的轻量增量更新发布物导出分离。参考自 `D:\OpenSmash-Packager`，但完全独立在 Lite 仓库内维护。
+
+- **隔离的 `--game-dll` 分离构建（`tools/packager/split.py`）**：复用已有生成的 C 源码（`build/main`、`subsdk0`、`sdk` 与 `build/nro/lua2cpp_*`），在 `build/lite-split/` 下产出固定大文件 `build/ssbu_game.dll` 与小体积可变运行时 `build/ssbu.exe`，不覆盖开发用单文件 `build/ssbu.exe` 与插件加载清单。
+- **零个人资料便携测试包（`tools/packager/core.py`、`portable_support.py`、`plugins.py`）**：打包完整游戏数据、字体、Python、WebView2、VC++ 运行库、Yuzu `enet.dll`/`libzstd.dll`（保留 Native Arena 能力，不要求也不打包已移除的 Discord SDK）、以及 7 个预置 Skyline 插件 DLL 与 `TrainingModpack` 基础设施（默认关闭）。`online_server.txt` 默认设为 `off`，RomFS 配置转为包内相对路径，`build/plugins/*.dll.portable` 记录内容哈希 stamp 以摆脱本机构建路径依赖；`tools/skyline.py` 在便携分离构建下仅放行 `build/training-targets.json` 中经验证的 Training 目标，未覆盖目标仍受 M2-A 零重链接保护拦截。保留独立复制、断点恢复、SHA-256 清单（`portable-manifest.json`）与隐私审计。
+- **轻量发布清单（`opensmash-lite-release.json` schema 2，`tools/packager/release.py`）**：导出至 `dist/releases/<version>/`，随附 `SHA256SUMS` 与最多四类独立资产 ZIP：`runtime`（小体积 `ssbu.exe`、`SDL3.dll`、`ssbu_glslang.dll`、`build/yuzu/*.dll`、`isa.txt`、`commit.txt`）、`launcher`（`OpenSmash.Launcher.exe`、受控脚本、本地化 JSON、图标与 `portable/support.py`）、`presets`（`lite_presets.py`、`std_plugins.py` 与 `portable/presets.json`）以及显式 `--bootstrap` 时单独导出的 `bootstrap`（便携外壳 `OpenSmash.exe`）。导出与 `audit` 命令复用 `.github/scripts/check_no_game_data.py`、密钥/游戏魔数/主机路径检查及链接输入白名单，严禁包含 `ssbu_game.dll`、`dump/`、NRO、插件 DLL 或个人数据。
+- **插件再分发边界**：鉴于标准插件与 Training 插件存在许可或游戏匹配字节边界，公开 Release ZIP 一律不包含任何 NRO 或插件 DLL；`presets` 资产仅通过 `portable/presets.json` 记录受管插件的 SHA-256 与翻译输入指纹。测试机如需同步预置插件 DLL，可将本地合法构建的匹配文件放入 `portable/plugin-cache/<sha256>.dll`，更新器校验指纹、SHA-256 与 `ssbu_plugin_module` 标识后才执行替换，缺缓存则保留原 DLL。
+- **便携引导与事务更新（`tools/packager/native/PortableLauncher.cs`、`tools/packager/portable_update.py`、`OpenSmash.Core/PortableUpdate.cs`）**：便携模式不再硬编码 `OPENSMASH_UPDATE=off`；运行中的 WinForms `OpenSmash.Launcher.exe` 仅负责 `check` 或 `stage`（绝不覆写根目录 `OpenSmash.exe` 外壳），实际文件替换由外壳进程在启动器退出后及启动时调用 `portable/update.py apply` 完成。支持仅下载哈希有变化的资产组、以 `running-<pid>.exe` 重命名替换运行中外壳并清理已解锁旧副本、`build/ssbu.exe --game-library` ABI 兼容探针、失败整批回滚（`.old` + `rollback.json`）及断电恢复。更新仅允许触及 `portable-manifest.json` 中登记的不可变受管文件，严格保护 `save/`、`config/`、`online_server.txt`、`portable/settings/`、`portable/webview-profile/`、自装 `mods/` 与 `dump/shadercache/`；完成后同步更新 `portable-manifest.json` 与时间戳，确保 `Verify Files.bat` / `portable/support.py verify` 通过。
+- **上游彻底解耦**：`OpenSmash.Core/Releases.cs`、`Updater.cs`、`LauncherForm.cs`、`LauncherForm.Release.cs`、`ProjectSetup.cs` 以及 `tools/runtime_fetch.py`、`launcher_fetch.py`、`install_opensmash.ps1`、`tools/linux/install_linux.py`、`tools/weblauncher/launcher.py` 均不再回退到 `OpenSmash-Ultimate/OpenSmash-Ultimate`。便携更新源优先级为 `OPENSMASH_RELEASE_DIR` → `OPENSMASH_REPO` → `portable/update.json`；配置缺失、格式错误或指向上游仓库时安全跳过并提示。
+
 ## 2026-12-21 Native Arena 原生集成
 
 Yuzu 房间后端现在默认启动 `ssbu-native-arena v0.1.0` 协议桥接，不需要增加 UI 开关。可用 `SSBU_NATIVE_ARENA=0` 临时关闭。原有 `YW_LDN` 收发路径继续保留，普通 Local Wireless 可与未安装插件的 Yuzu/Eden 玩家互通。此类玩家参与 Online → Battle Arena 时仍需安装 Native Arena 插件。启动器继续使用 `SSBU_RB=0` 模拟器兼容模式。

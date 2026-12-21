@@ -17,6 +17,17 @@ namespace OpenSmash.Launcher
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Contains("--lite-update") || args.Contains("--lite-check"))
+            {
+                try
+                {
+                    string root = AppContext.BaseDirectory;
+                    var status = OpenSmash.Core.PortableUpdate.RunAsync(root, args.Contains("--lite-update")).GetAwaiter().GetResult();
+                    File.WriteAllText(Path.Combine(root, "portable", "update-status.txt"), status);
+                }
+                catch (Exception e) { OpenSmash.Core.Updater.Log(AppContext.BaseDirectory, e.Message); Environment.ExitCode = 1; }
+                return;
+            }
             // Test entry points (ProjectSetup.RunHeadless): no window, no single-instance check.
             if (ProjectSetup.IsHeadless(args)) { Environment.ExitCode = ProjectSetup.RunHeadless(args); return; }
 

@@ -44,7 +44,30 @@ namespace OpenSmash.Core
     {
         public const string ManifestName = "opensmash-release.json";
         /// <summary>the repository of the releases (OPENSMASH_REPO: a fork's, for tests)</summary>
-        public static string Repo => Env("OPENSMASH_REPO") ?? "OpenSmash-Ultimate/OpenSmash-Ultimate";
+        public static string Repo
+        {
+            get
+            {
+                string repo = Env("OPENSMASH_REPO");
+                if (repo == null)
+                {
+                    try
+                    {
+                        string file = Path.Combine(AppContext.BaseDirectory, "portable", "update.json");
+                        if (File.Exists(file))
+                        {
+                            using var config = JsonDocument.Parse(File.ReadAllText(file));
+                            repo = Str(config.RootElement, "repo");
+                        }
+                    }
+                    catch { }
+                }
+                return repo != null && System.Text.RegularExpressions.Regex.IsMatch(repo,
+                    @"^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}\z")
+                    && !repo.TrimEnd('.').Equals("OpenSmash-Ultimate/OpenSmash-Ultimate", StringComparison.OrdinalIgnoreCase)
+                    && !repo.EndsWith(".git", StringComparison.OrdinalIgnoreCase) ? repo : "";
+            }
+        }
         public static readonly string[] Channels = { "stable", "testing" };
 
         static string Env(string n) { string v = Environment.GetEnvironmentVariable(n); return string.IsNullOrWhiteSpace(v) ? null : v.Trim(); }
@@ -102,6 +125,7 @@ namespace OpenSmash.Core
                 r.Tag ??= "v" + r.Version; r.Page = local;
                 return r;
             }
+            if (Repo.Length == 0) return null;
             string api = "https://api.github.com/repos/" + Repo;
             if (channel == "stable")
             {

@@ -49,7 +49,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "tools"))   # (isa.py: what the game is compiled for)
 import isa  # noqa: E402
-REPO_OWNER, REPO_NAME, BRANCH = "OpenSmash-Ultimate", "OpenSmash-Ultimate", "main"
+LITE_REPO = os.getenv("OPENSMASH_REPO", "").strip()
+if (not re.fullmatch(r"[\w-]+/[\w.-]+", LITE_REPO)
+        or LITE_REPO.lower().rstrip(".").removesuffix(".git") == "opensmash-ultimate/opensmash-ultimate"):
+    LITE_REPO = ""
+REPO_OWNER, _, REPO_NAME = LITE_REPO.partition("/")
+BRANCH = "main"
 REPO_API = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}"
 SOURCE_VERSION = os.path.join("tools", "source_version.txt")   # "<commit> <date>": GitHub's ZIP fills it in
 USER_AGENT = "OpenSmash-installer"
@@ -568,6 +573,9 @@ def update_ref(env=None, root=None):
 
 def step_update(a):
     step("[1/8] Get the newest OpenSmash")
+    if not LITE_REPO or os.path.isfile(os.path.join(ROOT, "portable-manifest.json")):
+        info("Skipping source updates. Configure OPENSMASH_REPO for Lite.")
+        return False
     if a.no_update:
         info("not checking (--no-update)")
         return False

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parent.parent
 PS = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
@@ -377,7 +378,7 @@ class InstallerDecisionTests(unittest.TestCase):
 
     def test_missing_source_files_fetched_again_at_the_release(self):
         # (16d7fa98, 7f801025: recomp.h gone after the update; at the release already, its files are fetched again)
-        with tempfile.TemporaryDirectory() as tmp:
+        with unittest.mock.patch.dict(os.environ, {'OPENSMASH_REPO': 'example/OpenSmash-Lite'}), tempfile.TemporaryDirectory() as tmp:
             for f in ('runtime/gpu_shader_cache.h', 'tools/recomp.py', 'tools/build_game.py', 'tools/cc.py'):
                 os.makedirs(os.path.dirname(os.path.join(tmp, f)), exist_ok=True)
                 Path(tmp, f).write_text('x')
@@ -685,7 +686,7 @@ class InstallerDecisionTests(unittest.TestCase):
         # own, a copy following main, and a git checkout are left alone. Downloads are made up.
         new = b'MZ new launcher'
         new_hash = __import__('hashlib').sha256(new).hexdigest()
-        with tempfile.TemporaryDirectory() as root:
+        with unittest.mock.patch.dict(os.environ, {'OPENSMASH_REPO': 'example/OpenSmash-Lite'}), tempfile.TemporaryDirectory() as root:
             def run(ref, exe, git=False, text=None, download=b'MZ new launcher', old_left=None, rebuilds=False):
                 for name in ('OpenSmash.exe', 'OpenSmash.exe.old', 'OpenSmash.exe.download'):
                     if os.path.exists(os.path.join(root, name)):
@@ -787,7 +788,7 @@ class InstallerDecisionTests(unittest.TestCase):
     def test_update_with_the_release_unknown(self):
         # Step-Update with GitHub not saying which release is the latest: no update (to main or anything), a warning; and
         # the launcher's proof line (__OPENSMASH_SOURCE__) when the copy is checked to be the release's.
-        with tempfile.TemporaryDirectory() as root:
+        with unittest.mock.patch.dict(os.environ, {'OPENSMASH_REPO': 'example/OpenSmash-Lite'}), tempfile.TemporaryDirectory() as root:
             local = 'a' * 40
             Path(root, 'tools').mkdir()
             Path(root, 'tools', 'source_version.txt').write_text(f'{local} 2026-11-17')
@@ -809,7 +810,7 @@ class InstallerDecisionTests(unittest.TestCase):
     def test_update_at_the_release_already_says_so(self):
         # (#599, #639) the launcher's update with the sources at the release already (its game build still pending):
         # the proof line, so the launcher calls the update finished and goes on to the rebuild
-        with tempfile.TemporaryDirectory() as root:
+        with unittest.mock.patch.dict(os.environ, {'OPENSMASH_REPO': 'example/OpenSmash-Lite'}), tempfile.TemporaryDirectory() as root:
             local = 'b' * 40
             Path(root, 'tools').mkdir()
             Path(root, 'tools', 'source_version.txt').write_text(f'{local} 2026-11-27')
@@ -830,7 +831,7 @@ class InstallerDecisionTests(unittest.TestCase):
         # says; $Script:LauncherIsRelease tells the helper whether OpenSmash.exe is the release's afterwards.
         new = b'MZ new launcher'
         new_hash = __import__('hashlib').sha256(new).hexdigest()
-        with tempfile.TemporaryDirectory() as root:
+        with unittest.mock.patch.dict(os.environ, {'OPENSMASH_REPO': 'example/OpenSmash-Lite'}), tempfile.TemporaryDirectory() as root:
             def run(ref, exe):
                 Path(root, 'OpenSmash.exe').write_bytes(exe)
                 for name in ('OpenSmash.exe.old',):
@@ -852,6 +853,20 @@ class InstallerDecisionTests(unittest.TestCase):
         self.assertRegex(text, r"if \(\$LauncherOnly\) \{[^}]*OPENSMASH_LAUNCHER_REBUILDS = ''")
         for helper in ('tools/rebuild_launcher_after_update.ps1', 'tools/rebuild-all.ps1'):
             self.assertIn('-LauncherOnly', (ROOT / helper).read_text(encoding='utf-8'), helper)
+
+    def test_lite_skips_update_without_repo_or_with_upstream(self):
+        for repo in ('', 'OpenSmash-Ultimate/OpenSmash-Ultimate'):
+            env = dict(os.environ)
+            if repo:
+                env['OPENSMASH_REPO'] = repo
+            else:
+                env.pop('OPENSMASH_REPO', None)
+            with self.subTest(repo=repo), unittest.mock.patch.dict(os.environ, env, clear=True), tempfile.TemporaryDirectory() as root:
+                out = ps_text(f"$Root = '{root}'; $NoUpdate = $false; $DryRun = $false; "
+                              "'step=' + (Step-Update); 'exe=' + (Update-LauncherExe)")
+                self.assertIn('Source update skipped', out)
+                self.assertIn('step=False', out)
+                self.assertIn('exe=False', out)
 
     def test_sha256(self):
         with tempfile.TemporaryDirectory() as root:

@@ -132,6 +132,8 @@ namespace OpenSmash.Core
         /// (StartUpdated) and exits</summary>
         public static async Task ReplaceLauncherAsync(Release r, CancellationToken cancel = default, IProgress<double> progress = null, params string[] otherCopies)
         {
+            if (PortableUpdate.IsPortable(AppContext.BaseDirectory))
+                throw new InvalidOperationException("Use the Lite bootstrap to update portable files.");
             byte[] exe = await Releases.DownloadCheckedAsync(r.Launcher[Releases.Platform], cancel, progress);
             string me = ExePath;
             File.WriteAllBytes(me + ".new", exe);

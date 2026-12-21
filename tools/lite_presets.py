@@ -163,6 +163,22 @@ def prepare_core(tree, from_dir=None):
         std_plugins.fetch(tree, name, raw=raw)
 
 
+def portable_status(tree):
+    """Show which private preset binaries match a public, digest-only release."""
+    catalog = Path(tree, "portable/presets.json")
+    if not catalog.is_file():
+        return None
+    spec = json.loads(catalog.read_text(encoding="utf-8"))
+    pending = []
+    for mod, pin in spec["dlls"].items():
+        if not mod.isidentifier():
+            raise ValueError("Invalid portable plugin name")
+        path = Path(tree, "build/plugins", mod + ".dll")
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != pin["sha256"]:
+            pending.append(mod)
+    return {"version": spec["version"], "pending_local_dlls": pending}
+
+
 def status(tree):
     state = mods.Tree(tree).load()
     folder = Path(tree, "mods", NAME)
@@ -179,7 +195,7 @@ def status(tree):
             "verified" if std_plugins.verified(path, name) else "mismatch")
         core.append(dict(name=name, version=version, url=url, sha256=sha, status=health))
     p = skyline.Paths(tree)
-    return dict(preset="training", version=VERSION, url=URL, sha256=SHA256, files=FILES, core=core,
+    return dict(preset="training", portable=portable_status(tree), version=VERSION, url=URL, sha256=SHA256, files=FILES, core=core,
                 installed=folder.is_dir(), verified=folder.is_dir() and not error, problem=error,
                 enabled=bool(state["mods"].get(NAME, {}).get("enabled")),
                 plugins=skyline.lines(p.list), dlls=skyline.lines(Path(p.skyline, "plugin_dlls.txt")))

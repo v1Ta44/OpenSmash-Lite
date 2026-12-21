@@ -6,7 +6,7 @@ compiling the game again.
 
 Only for a build made with tools/build_game.py --game-dll (Windows): the game is build\\ssbu_game.dll and
 build\\ssbu.exe is the runtime alone, which this replaces. The release named is downloaded from
-OpenSmash-Ultimate's releases (no "latest": the tag says which), for the instruction set the build is
+the configured Lite repository (no "latest": the tag says which), for the instruction set the build is
 compiled for (build\\isa.txt), and checked against the release's SHA256SUMS. The old ssbu.exe is kept as
 ssbu.exe.old; if the new one does not accept this build's game library (ssbu --game-library), the old
 one is put back. Only the standard library is used.
@@ -24,8 +24,7 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (msvc_deps, glslang_lib: also under python -P)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPO = "OpenSmash-Ultimate/OpenSmash-Ultimate"
-URL = "https://github.com/" + REPO + "/releases/download/{tag}/{name}"
+URL = "https://github.com/{repo}/releases/download/{tag}/{name}"
 FILES = ("ssbu.exe", "SDL3.dll", "isa.txt", "commit.txt")
 
 
@@ -83,11 +82,17 @@ def fetch(tag, build=os.path.join(ROOT, "build"), get=download, run_check=check,
         raise Error("the prebuilt runtime is for Windows")
     if not os.path.isfile(os.path.join(build, "ssbu_game.dll")):
         raise Error("this build has no ssbu_game.dll: the prebuilt runtime needs a build made with tools/build_game.py --game-dll")
+    if os.path.isfile(os.path.join(ROOT, "portable-manifest.json")):
+        raise Error("Use OpenSmash.exe --lite-update for portable installations")
+    repo = os.getenv("OPENSMASH_REPO", "").strip()
+    if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}", repo)
+            or repo.rstrip(".").lower().removesuffix(".git") == "opensmash-ultimate/opensmash-ultimate"):
+        raise Error("Set OPENSMASH_REPO to a Lite owner/repo")
     name = f"opensmash-runtime-windows-{isa_of(build)}.zip"
-    want = sums(get(URL.format(tag=tag, name="SHA256SUMS")).decode("utf-8", "replace")).get(name)
+    want = sums(get(URL.format(repo=repo, tag=tag, name="SHA256SUMS")).decode("utf-8", "replace")).get(name)
     if not want:
         raise Error(f"{tag}'s SHA256SUMS does not list {name}")
-    data = get(URL.format(tag=tag, name=name))
+    data = get(URL.format(repo=repo, tag=tag, name=name))
     if hashlib.sha256(data).hexdigest() != want:
         raise Error(f"{name} does not match its SHA-256 in {tag}'s SHA256SUMS: nothing changed")
     with zipfile.ZipFile(io.BytesIO(data)) as z:
