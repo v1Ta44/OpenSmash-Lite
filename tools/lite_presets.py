@@ -147,9 +147,62 @@ def training_targets(text, plugin):
     return requests
 
 
+def _nso_build_id(path):
+    with open(path, "rb") as f:
+        head = f.read(0x60)
+    if len(head) < 0x60 or head[:4] != b"NSO0":
+        raise ValueError(f"{path}: not an NSO")
+    return head[0x40:0x60].hex().rstrip("0").upper() or "0"
+
+
+def _cached_training_targets(tree, main, payload_training, build_id, allow_relink):
+    contract = Path(tree, "build/training-targets.json")
+    if (not skyline.allowed(allow_relink) and Path(tree, "portable-manifest.json").is_file()
+            and skyline.windows_game_dll(tree) and contract.is_file()):
+        try:
+            raw = json.loads(contract.read_text(encoding="utf-8"))
+            return {
+                "hooks.txt": [tuple(row) for row in raw["hooks.txt"]] + list(TRAINING_RUNTIME_HOOKS),
+                "patches.txt": [tuple(row) for row in raw["patches.txt"]],
+            }
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    st = main.stat()
+    key = {
+        "size": st.st_size,
+        "mtime_ns": st.st_mtime_ns,
+        "build_id": build_id,
+        "training_sha": FILES[TRAINING],
+        "needles": [[k, v[0], v[1]] for k, v in sorted(NEEDLES.items())],
+    }
+    cache_path = Path(tree, "build/work/training_targets_cache.json")
+    if cache_path.is_file():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if cached.get("key") == key:
+                return {
+                    "hooks.txt": [tuple(row) for row in cached["hooks.txt"]],
+                    "patches.txt": [tuple(row) for row in cached["patches.txt"]],
+                }
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    import nso
+    module = nso.Module(str(main))
+    requests = training_targets(module.image[:module.rodata.mem], payload_training)
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps({
+            "key": key,
+            "hooks.txt": [list(row) for row in requests["hooks.txt"]],
+            "patches.txt": [list(row) for row in requests["patches.txt"]],
+        }), encoding="utf-8")
+    except OSError:
+        pass
+    return requests
+
+
 def check_training(tree, sources, allow_relink=False):
     import game_version
-    import nso
     files = {Path(path).name.lower(): path for _, path in sources}
     payload = {}
     for name, sha in FILES.items():
@@ -159,10 +212,10 @@ def check_training(tree, sources, allow_relink=False):
     main = Path(tree, "dump/exefs/main")
     if not main.exists():
         return  # offline import / cached DLL selection; generation requires the local ExeFS
-    module = nso.Module(str(main))
-    if module.build_id != game_version.MAIN_BUILD_ID:
+    build_id = _nso_build_id(main)
+    if build_id != game_version.MAIN_BUILD_ID:
         raise ValueError("Training requires SSBU 13.0.5")
-    requests = training_targets(module.image[:module.rodata.mem], payload[TRAINING])
+    requests = _cached_training_targets(tree, main, payload[TRAINING], build_id, allow_relink)
     skyline.guard(tree, allow_relink=allow_relink, extra=requests)
     if skyline.allowed(allow_relink):
         # Explicit opt-in stages only locally proven targets for the next game build.

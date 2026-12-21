@@ -2352,11 +2352,18 @@ def select_screen(tree, on, table, folder, log):
 def select_screen_arcropolis(tree, on, log):
     """select_screen with the real ARCropolis: the files go in mods/.characters, which it loads last
     (characters_mod), and the mods' own copies of the layout are hidden from it (dump/skyline/hidden.txt)."""
+    folder = os.path.join(tree.work, "select_screen")
+    extra, arranged = select_screen_count(tree, on)
+    if extra <= GAME_ROOM or arranged:
+        if arranged and extra > GAME_ROOM:
+            log(f"{extra} new fighters: a mod's own select screen arrangement is used")
+        shutil.rmtree(folder, ignore_errors=True)
+        return
     image = RomfsImage(tree.vanilla_cfg)
     try:
         arc_at = next(o for p, o, s in romfs_entries(image) if p == "data.arc")
         table = Table(Arc(lambda off, n: image.read(arc_at + off, n)))
-        made = select_screen(tree, on, table, os.path.join(tree.work, "select_screen"), log)
+        made = select_screen(tree, on, table, folder, log)
     finally:
         close_image(image)
     if not made:
@@ -2392,31 +2399,37 @@ def missing_shares(tree, on, log):
     the mod doesn't ship and nothing shares to it (Sans' c120 lists Palutena's wings and portal and
     ships neither: their weapons' set-up then reads a model that never loaded, a crash). Each is shared
     from the game's own file of the base costume (c00), in mods/.characters/config.json."""
+    candidates = []
+    for name in on:
+        for root in find_roots(os.path.join(tree.mods, name)) or [os.path.join(tree.mods, name)]:
+            try:
+                with open(os.path.join(root, "config.json"), encoding="utf-8-sig") as f:
+                    cfg = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(cfg, dict) or not isinstance(cfg.get("new-dir-files"), dict):
+                continue
+            shared = {t for key in ("share-to-vanilla", "share-to-added")
+                      for v in (cfg.get(key) or {}).values() for t in (v if isinstance(v, list) else [v])}
+            for files in cfg["new-dir-files"].values():
+                for path in files if isinstance(files, list) else []:
+                    if path in shared or os.path.isfile(os.path.join(root, *path.split("/"))):
+                        continue
+                    m = SLOT.search(path)
+                    source = path[:m.start()] + "/c00/" + path[m.end():] if m and int(m.group(1)) >= 8 else None
+                    if source:
+                        candidates.append((source, path))
+    if not candidates:
+        return
     shares, found = {}, 0
     image = RomfsImage(tree.vanilla_cfg)
     try:
         arc_at = next(o for p, o, s in romfs_entries(image) if p == "data.arc")
         game = Arc(lambda off, n: image.read(arc_at + off, n))
-        for name in on:
-            for root in find_roots(os.path.join(tree.mods, name)) or [os.path.join(tree.mods, name)]:
-                try:
-                    with open(os.path.join(root, "config.json"), encoding="utf-8-sig") as f:
-                        cfg = json.load(f)
-                except (OSError, ValueError):
-                    continue
-                if not isinstance(cfg, dict) or not isinstance(cfg.get("new-dir-files"), dict):
-                    continue
-                shared = {t for key in ("share-to-vanilla", "share-to-added")
-                          for v in (cfg.get(key) or {}).values() for t in (v if isinstance(v, list) else [v])}
-                for files in cfg["new-dir-files"].values():
-                    for path in files if isinstance(files, list) else []:
-                        if path in shared or os.path.isfile(os.path.join(root, *path.split("/"))):
-                            continue
-                        m = SLOT.search(path)
-                        source = path[:m.start()] + "/c00/" + path[m.end():] if m and int(m.group(1)) >= 8 else None
-                        if source and game.locate(source) is not None and path not in shares.setdefault(source, []):
-                            shares[source].append(path)
-                            found += 1
+        for source, path in candidates:
+            if game.locate(source) is not None and path not in shares.setdefault(source, []):
+                shares[source].append(path)
+                found += 1
     finally:
         close_image(image)
     if not found:
