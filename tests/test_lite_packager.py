@@ -234,6 +234,11 @@ class PortableTests(unittest.TestCase):
         for name in ("build/ssbu_game.dll", "dump/game.nca", "keys/title.keys", "build/plugins/nro_hook.dll"):
             with self.assertRaises(ValueError):
                 release.audit_file(name, b"data")
+        pe_head = b"MZ" + b"\0" * 58 + (64).to_bytes(4, "little") + b"PE\0\0" + b".NETCoreApp"
+        release.audit_file(update.LAUNCHER, pe_head + b"2.0.8")
+        for bad in (b"0.0.0-dev", "0.0.0-dev".encode("utf-16le")):
+            with self.assertRaisesRegex(ValueError, "0.0.0-dev"):
+                release.audit_file(update.LAUNCHER, pe_head + bad)
 
     def test_bootstrap_update_and_rollback(self):
         self.user.remove(update.SHELL)

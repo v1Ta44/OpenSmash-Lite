@@ -46,6 +46,8 @@ def audit_file(name, data):
             raise ValueError("Monolithic game forbidden")
         if name == protocol.LAUNCHER and b".NETCoreApp" not in data and len(data) < 10 << 20:
             raise ValueError("Expected the published Lite launcher")
+        if name == protocol.LAUNCHER and (b"0.0.0-dev" in data or "0.0.0-dev".encode("utf-16le") in data):
+            raise ValueError("Dev launcher version (0.0.0-dev) forbidden in public release; publish with -p:Version=<version>")
     elif name == "media/opensmash.ico":
         if data != (ROOT / name).read_bytes() or not data.startswith(b"\0\0\1\0"):
             raise ValueError("Unexpected icon")
