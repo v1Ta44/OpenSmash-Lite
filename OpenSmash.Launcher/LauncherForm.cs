@@ -1307,7 +1307,7 @@ namespace OpenSmash.Launcher
                     {
                         _updateApplying = false;
                         if (Environment.GetEnvironmentVariable("OPENSMASH_PORTABLE") != "1")
-                            UiLocale.Message("Restart OpenSmash.exe to finish the Lite update.", "OpenSmash Lite");
+                            UiLocale.Message("Update downloaded. Close every OpenSmash window, then run OpenSmash.exe in this folder to finish installing. OpenSmash.Launcher.exe cannot apply the update.", "OpenSmash Lite");
                         Close();
                     }
                 }

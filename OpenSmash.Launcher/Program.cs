@@ -17,6 +17,25 @@ namespace OpenSmash.Launcher
         [STAThread]
         static void Main(string[] args)
         {
+            if (!ProjectSetup.IsHeadless(args) && !args.Contains("--lite-update") && !args.Contains("--lite-check"))
+            {
+                try
+                {
+                    var bootstrap = OpenSmash.Core.PortableUpdate.BootstrapStartInfo(AppContext.BaseDirectory, args);
+                    if (bootstrap != null)
+                    {
+                        using var process = Process.Start(bootstrap) ?? throw new IOException("无法启动便携版外壳 OpenSmash.exe。");
+                        return;
+                    }
+                }
+                catch (Exception e)
+                {
+                    OpenSmash.Core.Updater.Log(AppContext.BaseDirectory, "Portable entry: " + e.Message);
+                    MessageBox.Show("无法进入便携版启动流程。请关闭本目录的所有 OpenSmash 程序后，运行 OpenSmash.exe 或正式发行页的迁移工具。\n\n" + e.Message, "OpenSmash Lite");
+                    Environment.ExitCode = 1;
+                    return;
+                }
+            }
             try
             {
                 if (File.Exists(Path.Combine(AppContext.BaseDirectory, "portable-manifest.json")))

@@ -251,6 +251,20 @@ static class Tests
             var portableTabs = (SettingTab[])type.GetField("_settingsTabs", flags)!.GetValue(portable)!;
             Check(portableTabs.All(t => t.Name != "Storage") && portableTabs.Any(t => t.Name == "Update"), "portable retains update and hides source storage tools");
             Check((bool)type.GetProperty("Portable", flags)!.GetValue(portable)!, "portable manifest continues to select the signed Lite updater");
+            string shellPath = Path.Combine(repo, "OpenSmash.exe");
+            string guiPath = Path.Combine(repo, "OpenSmash.Launcher.exe");
+            File.WriteAllText(shellPath, "bootstrap fixture");
+            var bootstrap = PortableUpdate.BootstrapStartInfo(repo, new[] { "--play", "argument with spaces" }, guiPath, "");
+            Check(bootstrap != null && bootstrap.FileName == shellPath && bootstrap.WorkingDirectory == repo && !bootstrap.UseShellExecute,
+                  "direct portable GUI starts through the exact installation shell");
+            Check(bootstrap!.ArgumentList.SequenceEqual(new[] { "--play", "argument with spaces" }), "portable handoff preserves argument boundaries");
+            Check(PortableUpdate.BootstrapStartInfo(repo, Array.Empty<string>(), guiPath, "1") == null, "shell launched GUI does not redirect recursively");
+            Check(PortableUpdate.BootstrapStartInfo(repo, Array.Empty<string>(), shellPath, "") == null, "managed source executable is not redirected to itself");
+            File.Delete(shellPath);
+            bool missingShell = false;
+            try { PortableUpdate.BootstrapStartInfo(repo, Array.Empty<string>(), guiPath, ""); }
+            catch (IOException) { missingShell = true; }
+            Check(missingShell, "missing portable shell reports repair instructions");
             try
             {
                 Environment.SetEnvironmentVariable("OPENSMASH_UPDATE", "off");

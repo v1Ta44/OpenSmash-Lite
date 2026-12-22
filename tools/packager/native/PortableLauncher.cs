@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -11,6 +12,16 @@ static class PortableLauncher
     static readonly string Root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
     static readonly Encoding Utf8 = new UTF8Encoding(false);
     static string FileAt(string name) { return Path.Combine(Root, name); }
+
+    static void Trace(string message)
+    {
+        string path = FileAt(@"portable\bootstrap.log");
+        if (File.Exists(path) && new FileInfo(path).Length > 1024 * 1024)
+            File.Copy(path, path + ".previous", true);
+        if (File.Exists(path) && new FileInfo(path).Length > 1024 * 1024)
+            File.WriteAllText(path, "", Utf8);
+        File.AppendAllText(path, DateTime.UtcNow.ToString("o") + " " + message + Environment.NewLine, Utf8);
+    }
 
     static string Quote(string value)
     {
@@ -80,7 +91,7 @@ static class PortableLauncher
             process.BeginErrorReadLine();
             process.WaitForExit();
             string combined = outBuf.ToString() + errBuf.ToString();
-            File.WriteAllText(FileAt(@"portable\bootstrap.log"), combined, Utf8);
+            Trace(command + " exit=" + process.ExitCode + Environment.NewLine + combined);
             if (process.ExitCode != 0) throw new Exception(combined);
             return process.ExitCode;
         }
@@ -101,6 +112,8 @@ static class PortableLauncher
             }
             string command = "migrate --root " + Quote(Root);
             if (installShell) command += " --bootstrap " + Quote(System.Reflection.Assembly.GetExecutingAssembly().Location);
+            if (installShell)
+                Support("recover --root " + Quote(Root), true, null, script);
             Support(command, true, null, script);
         }
         finally { try { Directory.Delete(temp, true); } catch { } }
@@ -228,11 +241,26 @@ static class PortableLauncher
         bool check = Array.IndexOf(args, "--check") >= 0;
         bool cli = Array.IndexOf(args, "--lite-update") >= 0 || Array.IndexOf(args, "--lite-check") >= 0;
         bool quiet = check || cli;
+        Mutex instance = null;
+        bool ownsInstance = false;
         try
         {
+            string identity;
+            using (var hash = SHA256.Create())
+                identity = BitConverter.ToString(hash.ComputeHash(Utf8.GetBytes(Root.ToUpperInvariant()))).Replace("-", "");
+            instance = new Mutex(false, @"Local\OpenSmashPortable-" + identity);
+            try { ownsInstance = instance.WaitOne(0); }
+            catch (AbandonedMutexException) { ownsInstance = true; }
+            if (!ownsInstance)
+            {
+                if (!quiet || migration)
+                    MessageBox.Show("此目录的 OpenSmash 已在运行。请关闭游戏和启动器后重试。", "OpenSmash Portable", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return 2;
+            }
             Directory.SetCurrentDirectory(Root);
             Directory.CreateDirectory(FileAt("portable"));
             Directory.CreateDirectory(FileAt(@"portable\settings"));
+            Trace("bootstrap=" + System.Reflection.Assembly.GetExecutingAssembly().Location + " migration=" + migration);
             foreach (string key in ClearedEnvVars)
                 Environment.SetEnvironmentVariable(key, null);
             string existingPath = Environment.GetEnvironmentVariable("PATH") ?? "";
@@ -245,6 +273,16 @@ static class PortableLauncher
             Environment.SetEnvironmentVariable("OPENSMASH_ALLOW_MOD_RELINK", null);
             MigrateUpdater(migration);
             if (File.Exists(FileAt(@"portable\updates\pending.json"))) Support("apply", true);
+            if (migration)
+            {
+                // Old distributed GUI builds may not implement the headless update flags.
+                // Own the whole migration here instead of depending on their command line.
+                Support("stage", true);
+                Support("apply", true);
+                // A 2.1.0 release can carry an older shell. Keep this repair after applying it.
+                MigrateUpdater(true);
+                return 0;
+            }
             if (check) { Support("check"); return 0; }
             if (cli && File.ReadAllText(FileAt(@"portable\support.py"), Utf8).Contains("--no-seed")) Support("prepare --no-seed");
             else if (!quiet && File.Exists(FileAt(@"dump\shadercache\seed.tar.zst"))) RunPrepareWithSplash();
@@ -282,6 +320,7 @@ static class PortableLauncher
             var launch = new ProcessStartInfo(FileAt("OpenSmash.Launcher.exe"), forwarded);
             launch.WorkingDirectory = Root;
             launch.UseShellExecute = false;
+            Trace("launcher=" + launch.FileName + " args=" + forwarded + " portable=" + Environment.GetEnvironmentVariable("OPENSMASH_PORTABLE"));
             using (var process = Process.Start(launch))
             {
                 process.WaitForExit();
@@ -297,6 +336,11 @@ static class PortableLauncher
             try { File.WriteAllText(FileAt(@"portable\bootstrap-error.log"), error.ToString(), Utf8); } catch { }
             if (!quiet || migration) MessageBox.Show("启动失败，请查看 portable\\bootstrap-error.log。\n\n" + error.Message, "OpenSmash Portable", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
+        }
+        finally
+        {
+            if (ownsInstance) instance.ReleaseMutex();
+            if (instance != null) instance.Dispose();
         }
     }
 }

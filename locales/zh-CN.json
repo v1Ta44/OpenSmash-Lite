@@ -1,6 +1,7 @@
 {
   "name": "简体中文",
   "messages": {
+    "Update downloaded. Close every OpenSmash window, then run OpenSmash.exe in this folder to finish installing. OpenSmash.Launcher.exe cannot apply the update.": "更新已下载。请关闭所有 OpenSmash 窗口，再运行本目录中的 OpenSmash.exe 完成安装。OpenSmash.Launcher.exe 无法应用更新。",
     "SOURCE WORKSPACE": "源码工作区",
     "UPDATES DISABLED": "更新已停用",
     "CHECKING UPDATE SOURCES…": "正在检查更新源…",

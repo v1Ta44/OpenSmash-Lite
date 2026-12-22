@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,7 +32,7 @@ PLUGINS = {"nro_hook", "param_hook", "arcropolis", "one_slot_eff", "smashline",
 GROUPS = ("runtime", "launcher", "presets", "bootstrap")
 LIMIT = 192 << 20
 CHANNELS = ("stable", "testing")
-UPDATER_VERSION = "2.1.0"
+UPDATER_VERSION = "2.1.1"
 DEFAULT_REPO = "v1Ta44/OpenSmash-Lite"
 GITEE_REPO = "vitas233/OpenSmash-Lite"
 SIGNATURE = MANIFEST + ".sig"
@@ -407,6 +408,55 @@ def probe(root):
                        capture_output=True, check=True, timeout=120)
 
 
+class UpdateFileBusy(PermissionError):
+    """An installation file cannot be replaced yet. Keep staging for a retry."""
+
+
+def retry_file_operation(operation, path, timeout=8):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return operation()
+        except OSError as error:
+            if not isinstance(error, PermissionError) and getattr(error, "winerror", None) not in (5, 32, 33):
+                raise
+            if time.monotonic() >= deadline:
+                raise UpdateFileBusy(
+                    "更新文件被占用或没有写入权限：" + str(path) +
+                    "\n请关闭游戏和本目录的所有 OpenSmash 启动器后重试。"
+                    "若仍失败，请检查文件只读属性、目录权限和安全软件拦截。"
+                    "已保留下载内容，无需删除游戏目录或存档。") from error
+            time.sleep(0.2)
+
+
+def check_replaceable(root, names):
+    if os.name != "nt":
+        return
+    for name in names:
+        # Opening for write detects a mapped Windows executable without changing it.
+        # The shell is intentionally running and has a separate rename-based swap.
+        if name == SHELL:
+            continue
+        path = path_at(root, name)
+        def check():
+            with path.open("r+b"):
+                pass
+        retry_file_operation(check, path)
+
+
+def replace_file(source, destination):
+    retry_file_operation(lambda: os.replace(source, destination), destination)
+
+
+def restore_file(root, work, name):
+    backup = path_at(work, name + ".old")
+    dest = path_at(root, name)
+    if backup.exists() and (not dest.exists() or sha(backup.read_bytes()) != sha(dest.read_bytes())):
+        if name == SHELL and dest.exists():
+            replace_file(dest, work / f"running-rollback-{os.getpid()}.exe")
+        replace_file(backup, dest)
+
+
 def apply(root, work, test=probe):
     pending = path_at(work, "pending.json")
     journal = path_at(work, "rollback.json")
@@ -416,9 +466,7 @@ def apply(root, work, test=probe):
         if pending.exists():
             for name in read(journal):
                 allowed_backup(name)
-                backup = path_at(work, name + ".old")
-                if backup.exists():
-                    os.replace(backup, path_at(root, name))
+                restore_file(root, work, name)
         journal.unlink()
     for stale in work.glob("running*.exe"):
         try:
@@ -465,6 +513,8 @@ def apply(root, work, test=probe):
     installed.update(version=m["version"], source_commit=m["commit"])
     write(work / (LOCAL + ".new"), installed)
     changes.append(LOCAL)
+    # Stop before touching installed files if another launcher or game still owns them.
+    check_replaceable(root, changes)
     for name in changes:
         backup = path_at(work, name + ".old")
         backup.unlink(missing_ok=True)
@@ -474,8 +524,8 @@ def apply(root, work, test=probe):
         for name in changes:
             if name == SHELL:
                 # A running Windows image can be renamed, not overwritten.
-                os.replace(root / name, work / f"running-{os.getpid()}.exe")
-            os.replace(work / (name + ".new"), root / name)
+                replace_file(root / name, work / f"running-{os.getpid()}.exe")
+            replace_file(work / (name + ".new"), root / name)
         if "runtime" in m["assets"]:
             test(root)
         if __package__:
@@ -485,16 +535,26 @@ def apply(root, work, test=probe):
             from support import sync_build_timestamps
         sync_build_timestamps(root)
         pending.unlink()
-    except BaseException:
+    except BaseException as error:
         for name in changes:
-            backup = work / (name + ".old")
-            if backup.exists() and (not (root / name).exists() or sha(backup.read_bytes()) != sha((root / name).read_bytes())):
-                os.replace(backup, root / name)
+            restore_file(root, work, name)
         journal.unlink()
-        pending.replace(work / "failed.json")
+        if not isinstance(error, UpdateFileBusy):
+            pending.replace(work / "failed.json")
         raise
     journal.unlink()
     return "Installed " + m["version"]
+
+
+def recover(root, work):
+    """Retry a locally staged failure with the usual manifest and payload checks."""
+    pending = path_at(work, "pending.json")
+    failed = path_at(work, "failed.json")
+    if not pending.exists() and failed.exists() and not (work / "rollback.json").exists():
+        m = validate(read(failed))
+        if version(m["version"]) > version(read(path_at(root, LOCAL))["version"]):
+            shutil.copy2(failed, pending)
+    return apply(root, work)
 
 
 @contextlib.contextmanager
@@ -593,12 +653,12 @@ def migrate(root, source, bootstrap=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("check", "stage", "apply", "migrate"))
+    parser.add_argument("action", choices=("check", "stage", "apply", "migrate", "recover"))
     parser.add_argument("--root", type=Path)
     parser.add_argument("--bootstrap", type=Path)
     args = parser.parse_args()
-    if args.root and args.action != "migrate":
-        parser.error("--root is only supported for migration")
+    if args.root and args.action not in ("migrate", "recover"):
+        parser.error("--root is only supported for migration and recovery")
     root = args.root.resolve(strict=True) if args.root else Path(__file__).resolve().parents[1]
     work = path_at(root, "portable/updates")
     work.mkdir(exist_ok=True)
@@ -606,9 +666,12 @@ def main():
         if args.action == "migrate":
             print(migrate(root, Path(__file__).read_bytes(), args.bootstrap.read_bytes() if args.bootstrap else None))
             return
-        if args.action == "apply":
+        if args.action in ("apply", "recover"):
             try:
-                print(apply(root, work))
+                print(recover(root, work) if args.action == "recover" else apply(root, work))
+            except UpdateFileBusy as error:
+                print(str(error), file=sys.stderr)
+                raise SystemExit(2)
             except Exception:
                 # Quarantine invalid/tampered staging. Only an unfinished rollback
                 # should block starting the last good installation on the next run.

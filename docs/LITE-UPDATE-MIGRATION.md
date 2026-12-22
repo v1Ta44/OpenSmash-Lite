@@ -10,6 +10,16 @@
 - 保留原目录和存档。不要把更新 ZIP 当作完整安装包，也不要手动覆盖 `portable-manifest.json`。存在待应用更新时，先让原外壳完成更新。受管文件被本地修改时会拒绝覆盖，错误记录在 `portable/bootstrap-error.log` 或 `build/launcher_update.log`。
 - 迁移工具自身无需 GitHub，后续下载仍需要至少一个发布源可访问。更新失败时保留旧文件或回滚。原始 2.0.4 完整安装已删除，兼容性通过历史更新器源码、公开历史资产与重建安装目录验证。
 
+## 替换启动器时出现 WinError 5
+
+当前源码中 `Restart OpenSmash.exe to finish the Lite update.` 仅在界面没有收到 `OPENSMASH_PORTABLE=1` 时显示，更新仅完成暂存。若通过迁移工具仍显示该提示，需要对照实际分发的界面二进制和日志，不能仅凭截图认定用户打开错了文件。2.1.0 迁移工具依赖安装中的旧界面实现 `--lite-update`。新工具直接运行内嵌更新器暂存和应用更新，不启动旧界面，避免依赖旧二进制的参数处理。另对直接启动的新版界面增加外壳转交，保留命令行参数。
+
+若日志在 `os.replace(...OpenSmash.Launcher.exe.new, ...OpenSmash.Launcher.exe)` 报拒绝访问，说明已经进入本地安装阶段。优先关闭游戏及该目录的所有 OpenSmash 程序后重试。重复启动、尚未退出的界面进程、文件只读、目录权限或安全软件占用都可能产生该错误。截图不能单独判定具体占用者。不要删除存档、整个安装目录或手动修改本地清单。
+
+2.1.1 更新器增加 Windows 写入预检、短暂占用重试和中文错误信息。预检失败时尚未修改安装文件。替换期间遇到占用则回滚，保留 `pending.json` 和已下载 ZIP 供重试。外壳按安装目录互斥，重复启动不会再次应用更新。迁移工具会先尝试恢复 `failed.json` 中尚未完成的升级，恢复过程沿用清单、签名和 ZIP 校验，再迁移更新器。既有 2.1.0 下载附件不原地替换，修复工具应作为独立新文件发布。
+
+这次修复不会解除 ACL、清除只读属性或关闭安全软件。若完全退出后仍报错，应收集 `portable/bootstrap-error.log`、`portable/bootstrap.log` 和 `build/launcher_update.log`，检查具体路径权限及安全软件记录。
+
 ## 更新规则
 
 默认源为 `gitee/vitas233/OpenSmash-Lite`，备用为 `github/v1Ta44/OpenSmash-Lite`。Gitee API 使用降序发行列表，允许缺少 GitHub 的 draft 字段。下载保存稳定发行附件地址，允许跳转至 `foruda.gitee.com`，不保存有时效的签名直链。网络失败可切换来源，附件切换要求清单内容完全相同。签名、散列、文件白名单或 ISA 校验失败直接停止。

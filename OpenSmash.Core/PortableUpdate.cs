@@ -10,6 +10,19 @@ namespace OpenSmash.Core
     // The bootstrap owns the swap. The running WinForms executable can only check or stage.
     public static class PortableUpdate
     {
+        // The managed UI cannot replace itself. Direct starts must enter through the shell.
+        public static ProcessStartInfo BootstrapStartInfo(string root, string[] args, string exePath = null, string portableMode = null)
+        {
+            if (!File.Exists(Path.Combine(root, "portable-manifest.json")) ||
+                !string.Equals(Path.GetFileName(exePath ?? Updater.ExePath), "OpenSmash.Launcher.exe", StringComparison.OrdinalIgnoreCase) ||
+                (portableMode ?? Environment.GetEnvironmentVariable("OPENSMASH_PORTABLE")) == "1") return null;
+            string shell = Path.Combine(root, "OpenSmash.exe");
+            if (!File.Exists(shell)) throw new IOException("便携版启动外壳 OpenSmash.exe 缺失，请使用正式发行页的迁移工具修复。");
+            var start = new ProcessStartInfo(shell) { WorkingDirectory = root, UseShellExecute = false };
+            foreach (string arg in args) start.ArgumentList.Add(arg);
+            return start;
+        }
+
         public static bool IsPortable(string root) =>
             File.Exists(Path.Combine(root, "portable-manifest.json")) ||
             File.Exists(Path.Combine(root, "portable", "update.json")) ||

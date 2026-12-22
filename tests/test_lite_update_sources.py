@@ -1,13 +1,16 @@
 """Migration and source fallback checks using synthetic installs and signed fixtures."""
 import base64
+import contextlib
 import copy
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -29,6 +32,24 @@ def historical_updater():
 
 def record(name, data, mutable=False):
     return dict(path=name, sha256=update.sha(data), bytes=len(data), mutable=mutable)
+
+
+@contextlib.contextmanager
+def windows_read_lock(path):
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                  wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel.CreateFileW(str(path), 0x80000000, 1, None, 3, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield
+    finally:
+        kernel.CloseHandle(handle)
 
 
 class SourceTests(unittest.TestCase):
@@ -128,6 +149,110 @@ class SourceTests(unittest.TestCase):
         with patch.object(update, "download", side_effect=AssertionError("network during apply")):
             update.apply(self.root, self.work, lambda root: None)
         self.assertEqual((self.root / update.LAUNCHER).read_bytes(), b"new launcher")
+
+    def stage_signed(self):
+        with patch.object(update, "download", side_effect=self.network):
+            update.stage(self.root, self.work, False)
+
+    def test_failed_signed_download_is_reused_offline(self):
+        self.stage_signed()
+        (self.work / "pending.json").replace(self.work / "failed.json")
+        with patch.object(update, "download", side_effect=AssertionError("network during recovery")):
+            self.assertIn("Installed 2.1.0", update.recover(self.root, self.work))
+            self.assertEqual(update.recover(self.root, self.work), "No pending update")
+        self.assertEqual((self.root / update.LAUNCHER).read_bytes(), b"new launcher")
+
+    def test_recovery_rejects_modified_failed_manifest(self):
+        self.stage_signed()
+        failed = update.read(self.work / "pending.json")
+        failed["commit"] = "b" * 40
+        (self.work / "pending.json").unlink()
+        update.write(self.work / "failed.json", failed)
+        with self.assertRaisesRegex(ValueError, "signed release"):
+            update.recover(self.root, self.work)
+        self.assertEqual((self.root / update.LAUNCHER).read_bytes(), b"old")
+
+    def test_busy_during_swap_rolls_back_and_keeps_pending(self):
+        self.stage_signed()
+        replace = update.replace_file
+        def busy(source, dest):
+            if source.name == update.LAUNCHER + ".new":
+                raise update.UpdateFileBusy("locked launcher")
+            return replace(source, dest)
+        with patch.object(update, "replace_file", side_effect=busy), self.assertRaises(update.UpdateFileBusy):
+            update.apply(self.root, self.work)
+        self.assertEqual((self.root / update.LAUNCHER).read_bytes(), b"old")
+        self.assertEqual(update.read(self.root / update.LOCAL)["version"], "2.0.4")
+        self.assertTrue((self.work / "pending.json").exists())
+        self.assertFalse((self.work / "rollback.json").exists())
+        self.assertIn("Installed", update.apply(self.root, self.work))
+
+    def test_cli_busy_keeps_download_and_returns_actionable_error(self):
+        self.stage_signed()
+        with patch.object(sys, "argv", ["update.py", "recover", "--root", str(self.root)]), \
+             patch.object(update, "check_replaceable", side_effect=update.UpdateFileBusy("请关闭游戏和启动器")), \
+             patch.object(sys, "stderr", new_callable=io.StringIO) as stderr, self.assertRaises(SystemExit) as stopped:
+            update.main()
+        self.assertEqual(stopped.exception.code, 2)
+        self.assertIn("关闭", stderr.getvalue())
+        self.assertTrue((self.work / "pending.json").exists())
+        self.assertFalse((self.work / "failed.json").exists())
+        self.assertFalse((self.work / "rollback.json").exists())
+
+    def test_transient_access_denial_is_retried(self):
+        operation = unittest.mock.Mock(side_effect=[PermissionError("scanner"), "ok"])
+        with patch.object(update.time, "sleep") as sleep:
+            self.assertEqual(update.retry_file_operation(operation, "file"), "ok")
+        self.assertEqual(operation.call_count, 2)
+        sleep.assert_called_once()
+
+    def test_unrelated_file_errors_are_not_retried(self):
+        operation = unittest.mock.Mock(side_effect=FileNotFoundError("missing"))
+        with patch.object(update.time, "sleep") as sleep, self.assertRaises(FileNotFoundError):
+            update.retry_file_operation(operation, "file")
+        sleep.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows sharing semantics")
+    def test_windows_locked_launcher_stops_before_install_changes(self):
+        self.stage_signed()
+        retry = update.retry_file_operation
+        with windows_read_lock(self.root / update.LAUNCHER), \
+             patch.object(update, "retry_file_operation", side_effect=lambda op, path: retry(op, path, timeout=0)), \
+             self.assertRaisesRegex(update.UpdateFileBusy, "OpenSmash.Launcher.exe"):
+            update.apply(self.root, self.work)
+        self.assertEqual((self.root / update.LAUNCHER).read_bytes(), b"old")
+        self.assertEqual(update.read(self.root / update.LOCAL)["version"], "2.0.4")
+        self.assertTrue((self.work / "pending.json").exists())
+        self.assertFalse((self.work / "rollback.json").exists())
+        self.assertIn("Installed", update.apply(self.root, self.work))
+
+    @unittest.skipUnless(os.name == "nt", "Windows mapped image semantics")
+    def test_windows_running_launcher_blocks_apply_until_exit(self):
+        source = self.root / "hold.cs"
+        source.write_text('class Hold { static void Main() { System.Console.WriteLine("ready"); System.Threading.Thread.Sleep(120000); } }')
+        csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        if not csc.is_file():
+            self.skipTest("C# compiler unavailable")
+        launcher = self.root / update.LAUNCHER
+        subprocess.run([str(csc), "/nologo", "/target:exe", "/out:" + str(launcher), str(source)], check=True, capture_output=True)
+        installed = update.read(self.root / update.LOCAL)
+        installed["files"] = [record(update.LAUNCHER, launcher.read_bytes())]
+        update.write(self.root / update.LOCAL, installed)
+        baseline = launcher.read_bytes()
+        self.stage_signed()
+        process = subprocess.Popen([str(launcher)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self.assertEqual(process.stdout.readline().strip(), b"ready")
+            retry = update.retry_file_operation
+            with patch.object(update, "retry_file_operation", side_effect=lambda op, path: retry(op, path, timeout=0)), \
+                 self.assertRaises(update.UpdateFileBusy):
+                update.apply(self.root, self.work)
+            self.assertEqual(launcher.read_bytes(), baseline)
+            self.assertTrue((self.work / "pending.json").exists())
+        finally:
+            process.terminate()
+            process.communicate(timeout=10)
+        self.assertIn("Installed", update.apply(self.root, self.work))
 
     def test_local_signed_release(self):
         folder = self.root / "release"
@@ -268,6 +393,91 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(ns["group"](update.LAUNCHER), "launcher")
         with self.assertRaises(ValueError):
             ns["group"]("portable/update.py")
+
+
+@unittest.skipUnless(os.name == "nt", "Windows native bootstrap")
+class NativeBootstrapTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.temp.name)
+        csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        if not csc.is_file():
+            cls.temp.cleanup()
+            raise unittest.SkipTest("C# compiler unavailable")
+        cls.bootstrap = cls.folder / "bootstrap.exe"
+        subprocess.run([str(csc), "/nologo", "/target:winexe", "/platform:x64",
+                        "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
+                        "/resource:" + str(ROOT / "tools/packager/portable_update.py") + ",OpenSmash.portable_update.py",
+                        "/out:" + str(cls.bootstrap), str(ROOT / "tools/packager/native/PortableLauncher.cs")],
+                       check=True, capture_output=True)
+        stub = cls.folder / "stub.cs"
+        stub.write_text('''using System; using System.IO; using System.Threading;
+class Stub { static void Main(string[] args) {
+  File.AppendAllText("calls.txt", String.Join(" ", args) + "\\n");
+  File.AppendAllText("environment.txt", Environment.GetEnvironmentVariable("OPENSMASH_PORTABLE") + "\\n");
+  if (File.Exists("hold")) { File.WriteAllText("ready", "1"); while (File.Exists("hold")) Thread.Sleep(50); }
+} }''')
+        cls.stub = cls.folder / "stub.exe"
+        subprocess.run([str(csc), "/nologo", "/target:exe", "/out:" + str(cls.stub), str(stub)], check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "deps/python").mkdir(parents=True)
+        (self.root / "portable").mkdir()
+        (self.root / "portable/support.py").write_text("--no-seed")
+        shutil.copy2(self.stub, self.root / "deps/python/python.exe")
+        shutil.copy2(self.stub, self.root / update.LAUNCHER)
+        self.helper = self.root / "OpenSmash-Migrate-2.1.1.exe"
+        shutil.copy2(self.bootstrap, self.helper)
+
+    def test_helper_recovers_before_migrating(self):
+        subprocess.run([str(self.helper)], cwd=self.root, check=True, timeout=20)
+        calls = (self.root / "calls.txt").read_text().splitlines()
+        self.assertIn("recover --root", calls[0])
+        self.assertIn("migrate --root", calls[1])
+        self.assertIn("--bootstrap", calls[1])
+        self.assertTrue(calls[2].endswith(" stage"))
+        self.assertTrue(calls[3].endswith(" apply"))
+        self.assertIn("recover --root", calls[4])
+        self.assertIn("migrate --root", calls[5])
+        self.assertEqual(len(calls), 6, "migration must never invoke the old GUI")
+
+    def test_published_helper_invokes_the_installed_gui(self):
+        published = ROOT / "dist/releases/2.1.0/OpenSmash-Migrate-2.1.0.exe"
+        if not published.is_file():
+            self.skipTest("Published 2.1.0 helper unavailable")
+        shutil.copy2(published, self.helper)
+        subprocess.run([str(self.helper)], cwd=self.root, check=True, timeout=20)
+        calls = (self.root / "calls.txt").read_text().splitlines()
+        self.assertIn("migrate --root", calls[0])
+        self.assertIn("prepare --no-seed", calls[1])
+        self.assertEqual(calls[2], "--lite-update")
+        self.assertEqual((self.root / "environment.txt").read_text().splitlines(), ["1", "1", "1"])
+
+    def test_duplicate_bootstrap_cannot_start_an_update(self):
+        shell = self.root / update.SHELL
+        shutil.copy2(self.bootstrap, shell)
+        (self.root / "hold").write_text("1")
+        first = subprocess.Popen([str(shell), "--lite-check"], cwd=self.root)
+        try:
+            deadline = time.monotonic() + 10
+            while not (self.root / "ready").exists() and time.monotonic() < deadline:
+                time.sleep(.05)
+            self.assertTrue((self.root / "ready").exists())
+            second = subprocess.run([str(shell), "--lite-check"], cwd=self.root, timeout=10)
+            self.assertEqual(second.returncode, 2)
+            self.assertEqual(len((self.root / "calls.txt").read_text().splitlines()), 1)
+        finally:
+            (self.root / "hold").unlink()
+            first.wait(timeout=20)
+        self.assertEqual(first.returncode, 0)
 
 
 if __name__ == "__main__":
