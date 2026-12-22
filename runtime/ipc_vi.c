@@ -17,6 +17,7 @@
 
 #include "ipc.h"
 #include "present.h"
+#include "window_frame.h"
 #include "display.h"
 #include "gpu.h"   /* (gpu_queue_mark / gpu_queue_wait) */
 #include "input_seq.h"
@@ -85,6 +86,7 @@ static volatile int keep_pending;
 static u8 shown[sizeof queue.slots[0].buffer];
 static u32 shown_size;
 static u64 shown_mark;
+static WindowFrame acquired;
 static int shown_slot = -1, shown_left;   /* (SSBU_LAT_TRACE: the slot shown, the pictures still queued behind it) */
 static int speed_mode, report_draws;   /* SSBU_SPEED (not 1), SSBU_SEQ: decided at start */
 
@@ -327,6 +329,7 @@ static int take_oldest_held(int hold) {
         shown_size = queue.slots[oldest].buffer_size;
         memcpy(shown, queue.slots[oldest].buffer, shown_size);
         shown_mark = queue.slots[oldest].gpu_mark;
+        if (window_sync) acquired = window_take((u32)oldest);
         shown_slot = oldest; shown_left = 0;
         for (int i = 0; i < SLOTS; i++) shown_left += queue.slots[i].state == QUEUED;   /* (SSBU_LAT_TRACE: still queued behind it) */
     }
@@ -341,7 +344,8 @@ static void show(void) { show_held(0); }
 static void show_held(int hold) {   /* (hold: the buffer event is left to ll_release_held) */
     LARGE_INTEGER w0, w1;
     QueryPerformanceCounter(&w0);
-    gpu_queue_wait(shown_mark);   /* the frame drawn: what was submitted before it was queued has run */
+    /* A published write is strictly later than this mark on the same queue. */
+    if (!window_request.serial) gpu_queue_wait(shown_mark);
     QueryPerformanceCounter(&w1);
     show_waited = w1.QuadPart - w0.QuadPart;
     if (report_draws) input_seq_presented(gpu_queue_draws(shown_mark));
@@ -349,6 +353,7 @@ static void show_held(int hold) {   /* (hold: the buffer event is left to ll_rel
     extern volatile int gpu_lat_shown_known; extern volatile u32 gpu_lat_shown_tick;
     gpu_lat_shown_known = 0;
     present_frame(shown, shown_size);
+    if (window_request.serial && !window_presented) return;
     test_fight_presented();
     { void perf_frame_shown(void); perf_frame_shown(); }   /* (debug_perf_session.c: the session's summary) */
     if (lat_tf) lat_line("S %.3f %.3f %llu %lld %u %u %d %d %d\n", p0, lat_ms(), (unsigned long long)queue.frames, test_fight_frame,
@@ -358,6 +363,31 @@ static void show_held(int hold) {   /* (hold: the buffer event is left to ll_rel
         WakeAllConditionVariable(&queue.freed);
     }
     if (lat_tf) { AcquireSRWLockExclusive(&lat_lock); fflush(lat_tf); ReleaseSRWLockExclusive(&lat_lock); }   /* (after the game has its buffer) */
+}
+
+/* With index 0, dequeue enables the submission which finishes the ACQUIRED
+ * slot. Release only the previous slot and signal once, then wait outside
+ * the queue and renderer locks. Keep the last scanout on timeout. */
+static void show_immediate(u32 mult) {
+    static u64 missed;
+    /* One refresh less a little scheduling room. If translation is still
+     * running, allow up to half a refresh more rather than dropping a
+     * sequence of slightly late pictures. No grace for an idle queue. */
+    u64 start = rt_clock_ns();
+    int ready = window_wait(&acquired, start + 16000000 / mult);
+    if (!ready && acquired.guest && gpu_queue_done_count() < gpu_queue_mark())
+        ready = window_wait(&acquired, start + 24000000 / mult);
+    window_presented = 0;
+    if (ready) {
+        window_request = acquired;
+        show_held(1);
+        window_request = (WindowFrame){0};
+    } else if (report_draws) input_seq_presented(gpu_queue_draws(shown_mark));
+    if (!window_presented && (++missed <= 4 || missed % 100 == 0))
+        fprintf(stderr, "[latency] retained scanout %llu times (slot %d, queued %llu, write %llu)\n",
+                missed, shown_slot, shown_mark, acquired.write);
+    if (lat_tf) lat_line("V %.3f %d %llx %llu %llu %llu %u %d\n", lat_ms(), shown_slot, acquired.guest,
+                         acquired.serial, acquired.floor, acquired.write, acquired.tick, window_presented);
 }
 
 /* SSBU_SPEED (docs/TESTING-RUNS.md): no clock of refreshes. Each frame the game queues is shown
@@ -388,9 +418,11 @@ static void speed_loop(void) {
             int oldest = take_oldest();
             queue_unlock();
             if (oldest >= 0) {
-                show();
+                if (!window_sync) show();
+                else kernel_signal_event(queue.buffer_event);
                 frames++;
                 kernel_signal_event(queue.vsync_event);   /* the frame's one refresh */
+                if (window_sync) show_immediate(1);
             }
         }
         u64 now = GetTickCount64();
@@ -593,10 +625,11 @@ static LONG64 ll_delay(void) {   /* ticks to hold the signal past the refresh */
         ll_adaptive = ll_adaptive && a && *a == '1';   /* unmeasured platforms opt in */
 #endif
         ll_margin = (LONG64)((fixed ? ms : 4.0) * ll_freq / 1000);
-        if (display_low_latency()) fprintf(stderr, "[display] low_latency: %s margin %.2f ms (SSBU_LOW_LATENCY_MARGIN=4 for legacy timing)\n",
+        if (window_sync) fprintf(stderr, "[display] low_latency: immediate handoff, release at tick, no pre-release hold\n");
+        else if (display_low_latency()) fprintf(stderr, "[display] low_latency: %s margin %.2f ms (SSBU_LOW_LATENCY_MARGIN=4 for legacy timing)\n",
                                           ll_adaptive ? "adaptive, initial" : "fixed", (double)ll_margin * 1000 / ll_freq);
     }
-    if (!display_low_latency() || speed_mode) return 0;
+    if (window_sync || !display_low_latency() || speed_mode) return 0;
     /* (vrr: the present IS the refresh, so a start moved by a varying amount - which is what this delay is - shows as a
      * varying refresh interval. Frames start at the refresh instead, evenly spaced, which is what the display needs.) */
     if (display_pacing_vrr()) return 0;
@@ -749,6 +782,7 @@ static DWORD WINAPI vsync_thread(LPVOID unused) {
         if (!fast && rb_vsync_skip > 0) { InterlockedDecrement(&rb_vsync_skip); InterlockedIncrement64(&rb_vsync_skipped); ll_prev_release = 0; continue; }
         int not_drawn = !fast && vi_ready_skip();   /* (SSBU_VI_READY=1: the oldest picture is not drawn yet: show nothing new) */
         LONG64 d = fast ? 0 : ll_delay();
+        u64 release_gen = window_sync && !fast ? fe_gen_now() : 0;
         int hold = d > 0 && ll_hold_on();
         LONG64 previous_release = ll_prev_release;
         if (!fast && !hold) pad_poll_wake(1);
@@ -783,7 +817,11 @@ static DWORD WINAPI vsync_thread(LPVOID unused) {
         LONG64 tick = refresh_at ? refresh_at : qpc_now();
         if (oldest >= 0) {
             if (fast) show_fast();
-            else {
+            else if (window_sync) {
+                kernel_signal_event(queue.buffer_event);
+                WakeAllConditionVariable(&queue.freed);
+                fe_wait_past(release_gen);
+            } else {
                 /* (the hold's frame queued its window texture, but the job that draws it - the first submission after the
                  * QueueBuffer, SSBU_VI_READY's mark - was still running at the refresh, so polling waited or polling was
                  * off and the buffer showed its old 3-frames-before picture. Off for a second, as for a late frame) */
@@ -813,7 +851,7 @@ static DWORD WINAPI vsync_thread(LPVOID unused) {
                                  (long long)ll_delayed_frames, ll_delayed_frames ? (double)ll_delay_sum * 1000 / ll_freq / (double)ll_delayed_frames : 0.0,
                                  (long long)ll_late_frames, (long long)ll_undrawn_frames);
             if (ll_said) gft_say();
-            if (ll_said && ll_adaptive) fprintf(stderr, "[display] low_latency: adaptive margin now %.2f ms\n", 1000.0 * ll_margin / ll_freq);
+            if (ll_said && ll_adaptive && !window_sync) fprintf(stderr, "[display] low_latency: adaptive margin now %.2f ms\n", 1000.0 * ll_margin / ll_freq);
             if (ll_said) fprintf(stderr, "[display] low_latency: the refresh signal waited for the frame end %llu times (%llu hit the 2 ms limit)\n", (unsigned long long)fe_waits, (unsigned long long)fe_timeouts);
             ll_said = GetTickCount64();
         }
@@ -823,12 +861,15 @@ static DWORD WINAPI vsync_thread(LPVOID unused) {
         if (lat_tf && !fast) lat_line("R %.3f %.3f %.3f %.3f %lld\n", lat_ms(), lat_tick_ms,
                                        1000.0 * d / ll_freq, 1000.0 * ll_margin / ll_freq, (long long)ll_late_frames);
         kernel_signal_event(queue.vsync_event);
+        if (window_sync && !fast && oldest >= 0)
+            show_immediate((u32)rt_refresh_mult);
     }
 }
 
 static void start(void) {
     if (queue.started) return;
     queue.started = 1;
+    window_sync = frame_index_sync();
     InitializeConditionVariable(&queue.freed);
     InitializeConditionVariable(&queue.queued);
     queue.buffer_event = kernel_create_event();
@@ -890,6 +931,7 @@ void vi_rb_load(const void *p) {
     const ViSlot *s = p;
     if (!s) return;
     queue_lock();
+    if (window_sync) window_reset();
     if (vi_last_dq != s[SLOTS].state && (++vi_order_loads <= 4 || vi_order_loads % 100 == 0))
         fprintf(stderr, "[display] a load put the buffers' turn back: after %d, was after %d (%lld times so far)\n", s[SLOTS].state, vi_last_dq, vi_order_loads);
     vi_last_dq = s[SLOTS].state;   /* (the turn as at the save: the frames run again take the buffers they had) */
@@ -963,12 +1005,17 @@ static void transact(u32 code, In *in, Out *out, Cpu *c) {
         w32(out, 0);
         kernel_signal_event(queue.buffer_event);
         break;
-    case DISCONNECT: case SET_BUFFER_COUNT: case ALLOCATE_BUFFERS:
+    case DISCONNECT:
+        if (window_sync) window_reset();
+        w32(out, 0);
+        break;
+    case SET_BUFFER_COUNT: case ALLOCATE_BUFFERS:
         w32(out, 0);
         break;
     case SET_PREALLOCATED_BUFFER: {
         u32 slot = rd32(in);
         if (slot < SLOTS) {
+            if (window_sync) window_reset();
             Slot *s = &queue.slots[slot];
             s->buffer_size = in->size - in->pos < sizeof s->buffer ? in->size - in->pos : (u32)sizeof s->buffer;
             memcpy(s->buffer, in->d + in->pos, s->buffer_size);
@@ -997,13 +1044,13 @@ static void transact(u32 code, In *in, Out *out, Cpu *c) {
         for (int i = 0; i < SLOTS; i++)
             if (queue.slots[i].has_buffer && queue.slots[i].state == FREE) { freemask |= 1ull << i; if (slot < 0) slot = i; }
         slot = vi_turn_pick(freemask, slot);   /* (in turn: see vi_last_dq) */
-        /* (round 4, SSBU_VI_DEQUEUE_WAIT_MS=<ms>, off unless set: with no free buffer the answer was "would block" at
+        /* (round 4, SSBU_VI_DEQUEUE_WAIT_MS=<ms>, 1 for index 0 handoff, otherwise off: with no free buffer the answer was "would block" at
          * once, and the buffer event stays signalled, so the game's main thread asked again some 3200 times a frame -
          * 8-9 ms of every frame at full speed on one core, measured by the rollback bench. With a wait, the call sleeps
          * here until a buffer comes free, at most that long, and only then says "would block": the same buffer at the
          * same moment, the core left to the workers and the GPU's threads meanwhile.) */
         static int wait_ms = -1;
-        if (wait_ms < 0) { const char *e = getenv("SSBU_VI_DEQUEUE_WAIT_MS"); wait_ms = e && atoi(e) > 0 ? atoi(e) : 0; if (wait_ms > 20) wait_ms = 20; }
+        if (wait_ms < 0) { const char *e = getenv("SSBU_VI_DEQUEUE_WAIT_MS"); wait_ms = e ? (atoi(e) > 0 ? atoi(e) : 0) : window_sync; if (wait_ms > 20) wait_ms = 20; }
         if (slot < 0 && wait_ms > 0) {
             extern void (*kernel_pace_hook)(int phase);
             if (kernel_pace_hook) kernel_pace_hook(2);   /* (the bench: the wait for the display begins here) */
@@ -1047,6 +1094,7 @@ static void transact(u32 code, In *in, Out *out, Cpu *c) {
             if (lat_tf && rb_fast <= 0) { int game_fight_on(void); extern volatile int lat_draw_entry;   /* (hle_latency.c) */
                           lat_line("Q %.3f %u %d %u %d\n", lat_ms(), vi_lat_tick(), game_fight_on(), slot, lat_draw_entry); }
             queue.slots[slot].gpu_mark = gpu_queue_mark();
+            if (window_sync) window_queue(slot, present_guest(queue.slots[slot].buffer, queue.slots[slot].buffer_size), queue.slots[slot].gpu_mark);
             {   int interp_probe_on(void); void interp_probe_frame(u64 mark, u32 ticks);
                 /* (SSBU_INTERP_PROBE, gpu_interp_probe.c: the picture's submissions, and the logic frames its pass ran) */
                 if (interp_probe_on() == 1) interp_probe_frame(queue.slots[slot].gpu_mark, *P(u32, 0x710523d000ull));

@@ -114,6 +114,10 @@ class RoomFixture:
             self.enet.enet_packet_destroy(packet)
             raise AssertionError('fixture send failed')
     def send(self,data): self.commands.put(('send',data))
+    def flush(self):
+        sent=threading.Event()
+        self.commands.put(('flush',sent))
+        if not sent.wait(4):raise AssertionError('room fixture did not flush queued packets')
     def members(self):
         entries=[('OpenSmash',CLIENT_IP)]
         if self.reference_present: entries.append(('Reference',REFERENCE_IP))
@@ -160,6 +164,9 @@ class RoomFixture:
                     try: action,data=self.commands.get_nowait()
                     except queue.Empty:break
                     if action=='send': self.send_now(data)
+                    elif action=='flush':
+                        self.enet.enet_host_flush(self.host)
+                        data.set()
                     elif action=='members': self.send_now(self.members())
                     elif action=='disconnect': self.enet.enet_peer_disconnect(self.peer,0)
                 event=Event(); result=self.enet.enet_host_service(self.host,C.byref(event),5)
@@ -493,6 +500,7 @@ class LiveSwitchTests(unittest.TestCase):
 
         # Queue stale datagram before switching, then switch live to room 2.
         room1.send(proxy(REFERENCE_IP,5000,CLIENT_IP,5000,room1.compress(b'stale-room1')))
+        room1.flush()  # The switch can disconnect room 1 before its worker even processes send().
         self.assertEqual(client.command(f'yuzu-connect 127.0.0.1:{room2.port} GuestTwo pw2 yuzu'),'connect 1 ok')
         until(lambda:room2.sessions>=1 and client.command('ip')==f'ip {CLIENT_IP}')
         self.assertNotEqual(client.command('state'),'state 5')

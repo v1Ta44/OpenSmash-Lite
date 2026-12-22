@@ -91,8 +91,10 @@ class SpeedLoopTests(unittest.TestCase):
         m = re.search(r'^static void speed_loop\(void\) \{\n(.*?)^\}\n', text, re.S | re.M)
         self.assertIsNotNone(m, 'no speed_loop in runtime/ipc_vi.c')
         body = m.group(1)
-        self.assertEqual(body.count('kernel_signal_event('), 1, body)
-        self.assertRegex(body, r'if \(oldest >= 0\) \{\s*show\(\);\s*frames\+\+;\s*kernel_signal_event\(queue\.vsync_event\);')
+        self.assertEqual(body.count('kernel_signal_event(queue.vsync_event)'), 1, body)
+        self.assertRegex(body, r'if \(oldest >= 0\) \{\s*if \(!window_sync\) show\(\);\s*'
+                               r'else kernel_signal_event\(queue\.buffer_event\);\s*frames\+\+;\s*'
+                               r'kernel_signal_event\(queue\.vsync_event\);[^\n]*\n\s*if \(window_sync\) show_immediate\(')
 
 
 class DocumentedTests(unittest.TestCase):

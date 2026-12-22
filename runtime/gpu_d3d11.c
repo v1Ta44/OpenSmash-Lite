@@ -25,6 +25,7 @@
 #include "gpu_texture.h"
 #include "gpu_watch.h"
 #include "gpu_window.h"
+#include "window_frame.h"
 #include "kernel_watch.h"   /* (kernel_write_watch) */
 #include <ctype.h>
 #include <math.h>
@@ -104,6 +105,7 @@ static float render_scale = 1.0f;
 
 typedef struct Surface {
     u64 guest;
+    u64 write_batch;
     u32 width, height, format, depth;     /* the game's size: what the surface is known and matched by */
     u32 hw, hh;                           /* the host texture's size (the game's, scaled) */
     float sx, sy;                         /* hw / width, hh / height */
@@ -1011,8 +1013,10 @@ void d3d11_clear(const u32 *regs, u32 arg) {
         Surface *s = surface(gpu_va_to_guest(va), RT(rt, 2), RT(rt, 3), RT(rt, 4), 0);
         if (s) {
             float color[4] = {f32_of(regs[0x360]), f32_of(regs[0x361]), f32_of(regs[0x362]), f32_of(regs[0x363])};
-            if (((arg >> 2) & 0xF) == 0xF) ID3D11DeviceContext_ClearRenderTargetView(ctx, s->rtv, color);
-            else clear_channels(s, color, (arg >> 2) & 0xF);   /* only some channels: a masked draw */
+            if (((arg >> 2) & 0xF) == 0xF) {
+                ID3D11DeviceContext_ClearRenderTargetView(ctx, s->rtv, color);
+                if (window_sync) s->write_batch = window_write(s->guest);
+            } else clear_channels(s, color, (arg >> 2) & 0xF);   /* only some channels: a masked draw */
         }
     }
     if (arg & 3) {   /* depth, stencil */
@@ -6469,6 +6473,8 @@ void d3d11_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
         if (on_dxvk() && prewarm_settling) pipeline_note(pipe_ms);
     }
     standins_back(rts, standin);
+    if (window_sync) for (u32 i = 0; i < count && i < 8; i++)
+        if (rts[i] && rtv[i]) rts[i]->write_batch = window_write(rts[i]->guest);
     if (first) {
         first_draw_done(rt_clock_ns() - first_t0, first);
         if (!vs->drawn) first_used(vs);
@@ -7049,6 +7055,7 @@ static void clear_channels(Surface *s, const float color[4], u32 mask) {
     ID3D11DeviceContext_PSSetShader(ctx, ps, NULL, 0);
     ID3D11DeviceContext_PSSetConstantBuffers(ctx, 2, 1, &cb);
     ID3D11DeviceContext_Draw(ctx, 3, 0);
+    if (window_sync) s->write_batch = window_write(s->guest);
 }
 
 u64 gfx_stat_blits;
@@ -7154,6 +7161,7 @@ void d3d11_blit2d(const u32 *regs) {
     ID3D11DeviceContext_OMSetBlendState(ctx, NULL, NULL, 0xFFFFFFFF);
     ID3D11DeviceContext_OMSetDepthStencilState(ctx, NULL, 0);
     ID3D11DeviceContext_Draw(ctx, 3, 0);
+    if (window_sync) dst->write_batch = window_write(dst->guest);
     ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, none);
     leave();
 }
@@ -7301,6 +7309,12 @@ void d3d11_present(u64 guest, u32 width, u32 height) {
     if (frame_available) WaitForSingleObject(frame_available, 1);
 #endif
     if (!enter()) return;
+    if (window_request.serial) {
+        Surface *target = NULL;
+        for (u32 i = 0; i < nsurfaces; i++)
+            if (surfaces[i].tex && !surfaces[i].depth && surfaces[i].guest == guest) target = &surfaces[i];
+        if (!target || !window_matches(guest, target->write_batch)) { leave(); return; }
+    }
     { void gpu_lat_shown_note(u64 g); gpu_lat_shown_note(guest); }   /* (SSBU_LAT_TRACE: the picture's logic frame, gpu.c) */
     last_present_guest = guest;
     presented_once = 1;
@@ -7319,13 +7333,17 @@ void d3d11_present(u64 guest, u32 width, u32 height) {
         fprintf(stderr, "[gfx] render scale now %.3g%s (was %.3g)\n", scale, display_render_scale() == 0 ? " (auto)" : "", render_scale);
         render_scale = scale;
     }
+    Surface *retire_after_copy = NULL;
     if (new_shape || new_scale) {   /* (only the targets whose size changes: one the game drew once keeps its picture) */
         ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
         for (u32 i = 0; i < nsurfaces; i++) {
             u32 w, h;
             if (!surfaces[i].tex) continue;
             scaled_size(surfaces[i].width, surfaces[i].height, &w, &h);
-            if (w != surfaces[i].hw || h != surfaces[i].hh) release_surface(&surfaces[i]);
+            if (w != surfaces[i].hw || h != surfaces[i].hh) {
+                if (window_request.serial && surfaces[i].guest == guest && !surfaces[i].depth) retire_after_copy = &surfaces[i];
+                else release_surface(&surfaces[i]);
+            }
         }
     }
     note_writes();
@@ -7409,6 +7427,8 @@ void d3d11_present(u64 guest, u32 width, u32 height) {
         static const float grey[4] = {0.1f, 0.1f, 0.12f, 1};
         ID3D11DeviceContext_ClearRenderTargetView(ctx, final_rtv, grey);
     }
+    /* The immediate context orders this read into final_tex before any reuse. */
+    if (retire_after_copy) release_surface(retire_after_copy);
     /* then into the window: 16:9, centred, black around it */
     static const float black[4] = {0, 0, 0, 1};
     unsigned fit_x, fit_y, fit_w, fit_h;
@@ -7641,6 +7661,7 @@ void d3d11_present(u64 guest, u32 width, u32 height) {
     }
 #endif
     hr = IDXGISwapChain1_Present(swapchain, sync, flags);   /* (blocks while the GPU is frames behind) */
+    if (window_request.serial) window_presented = SUCCEEDED(hr);
 #ifdef _WIN32
     if (SUCCEEDED(hr)) display_show_window();
 #endif

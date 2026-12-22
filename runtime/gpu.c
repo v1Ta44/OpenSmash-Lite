@@ -17,6 +17,7 @@
 #include <stdio.h>
 
 #include "gpu_backend.h"
+#include "window_frame.h"
 
 enum { CLASS_FIFO = 0xB06F, CLASS_3D = 0xB197, CLASS_COMPUTE = 0xB1C0, CLASS_DMA = 0xB0B5, CLASS_I2M = 0xA140,
        CLASS_2D = 0x902D };
@@ -40,6 +41,88 @@ volatile int gpu_lat_on;
 volatile u32 gpu_lat_job_tick;
 volatile u32 gpu_lat_shown_tick;
 volatile int gpu_lat_shown_known;
+
+/* The submission after dequeue, not necessarily the first after Q, produces
+ * the acquired image at index 0. gpu_submit runs in order, once per queue
+ * entry. Its one-based batch number is the queue completion mark, and also
+ * works in inline mode where gpu_queue_mark() stays zero. */
+int window_sync;
+static SRWLOCK window_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE written = CONDITION_VARIABLE_INIT;
+static WindowFrame windows[64];
+static u64 watched[64], serial, batch_started;
+static u32 watched_count;
+static u64 dirty;   /* producer only, cleared at each submission boundary */
+_Thread_local WindowFrame window_request;
+_Thread_local int window_presented;
+
+void window_reset(void) {
+    AcquireSRWLockExclusive(&window_lock);
+    memset(windows, 0, sizeof windows);
+    __atomic_store_n(&watched_count, 0, __ATOMIC_RELEASE);
+    WakeAllConditionVariable(&written);
+    ReleaseSRWLockExclusive(&window_lock);
+}
+
+void window_queue(u32 slot, u64 guest, u64 mark) {
+    if (slot >= 64) return;
+    AcquireSRWLockExclusive(&window_lock);
+    if (!mark) mark = __atomic_load_n(&batch_started, __ATOMIC_ACQUIRE);
+    windows[slot] = (WindowFrame){guest, mark, ++serial, 0, slot, 0};
+    __atomic_store_n(&watched[slot], guest, __ATOMIC_RELEASE);
+    if (slot >= __atomic_load_n(&watched_count, __ATOMIC_RELAXED))
+        __atomic_store_n(&watched_count, slot + 1, __ATOMIC_RELEASE);
+    ReleaseSRWLockExclusive(&window_lock);
+}
+
+WindowFrame window_take(u32 slot) {
+    AcquireSRWLockShared(&window_lock);
+    WindowFrame f = windows[slot];
+    ReleaseSRWLockShared(&window_lock);
+    return f;
+}
+
+u64 window_write(u64 guest) {
+    u32 n = __atomic_load_n(&watched_count, __ATOMIC_ACQUIRE);
+    for (u32 i = 0; i < n; i++)
+        if (__atomic_load_n(&watched[i], __ATOMIC_ACQUIRE) == guest) dirty |= 1ull << i;
+    return gpu_stat_batches;
+}
+
+/* Publish only after the entire command stream. A later write into the same
+ * surface changes its stamp immediately, before this publication. */
+static void window_publish(void) {
+    if (!dirty) return;
+    AcquireSRWLockExclusive(&window_lock);
+    for (u32 i = 0; dirty; i++, dirty >>= 1) {
+        WindowFrame *f = &windows[i];
+        if ((dirty & 1) && f->guest && gpu_stat_batches > f->floor) {
+            f->write = gpu_stat_batches;
+            f->tick = gpu_lat_job_tick;
+        }
+    }
+    WakeAllConditionVariable(&written);
+    ReleaseSRWLockExclusive(&window_lock);
+}
+
+int window_wait(WindowFrame *frame, u64 deadline_ns) {
+    if (!frame->guest) return 0;
+    AcquireSRWLockExclusive(&window_lock);
+    WindowFrame *f = &windows[frame->slot];
+    while (f->serial == frame->serial && !f->write && rt_clock_ns() < deadline_ns)
+        SleepConditionVariableSRW(&written, &window_lock, 1, 0);
+    int ok = f->serial == frame->serial && f->write > frame->floor;
+    if (ok) *frame = *f;
+    ReleaseSRWLockExclusive(&window_lock);
+    return ok;
+}
+
+int window_matches(u64 guest, u64 write) {
+    const WindowFrame *r = &window_request;
+    if (!r->serial) return 1;
+    WindowFrame f = window_take(r->slot);
+    return f.serial == r->serial && guest == r->guest && write == r->write && write == f.write && write > r->floor;
+}
 #define LATT 64
 static u64 latt_g[LATT];
 static u32 latt_tick[LATT], latt_next;
@@ -68,6 +151,11 @@ static void lat_note_clear(const u32 *regs, u32 arg) {
 }
 void gpu_lat_shown_note(u64 guest_addr) {
     if (!gpu_lat_on) return;
+    if (window_request.serial) {
+        gpu_lat_shown_tick = window_request.tick;
+        gpu_lat_shown_known = 1;
+        return;
+    }
     int known = 0;
     u32 t = 0;
     AcquireSRWLockShared(&latt_lock);
@@ -605,6 +693,7 @@ static void run_list(Channel *ch, const u32 *w, u64 n) {
 void gpu_submit(u32 channel, const u64 *entries, u32 count) {
     Channel *ch = &channels[channel & 0xFF];
     gpu_stat_batches++;
+    if (window_sync) __atomic_store_n(&batch_started, gpu_stat_batches, __ATOMIC_RELEASE);
     for (u32 i = 0; i < count; i++) {
         u64 e = entries[i];
         u64 va = e & 0xFFFFFFFFFCull, words = (e >> 42) & 0x1FFFFF;
@@ -614,4 +703,5 @@ void gpu_submit(u32 channel, const u64 *entries, u32 count) {
         if (g) run_list(ch, P(u32, g), words);
     }
     gfx_stream_end();
+    if (window_sync) window_publish();
 }

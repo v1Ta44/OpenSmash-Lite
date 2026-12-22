@@ -15,20 +15,35 @@
  * SSBU_FRAME_INDEX=1 (or unset): one behind, the default since 2026-11-11 - measured with
  * tools/latency_trace.py (Direct3D 11, same fight, 3 presses), a press reaches the screen 65 ms after
  * the game reads it instead of 82 (one frame less), the pictures the same, only a frame sooner;
- * 2: the game's own; 0: immediate (measured slower: 108 ms, the GPU waits on the texture it shows). */
+ * 2: the game's own; 0: immediate. The VI handoff for 0 is separate from the ring offset. */
 #include <stdio.h>
 #include <stdlib.h>
 
 #include "host.h"
+#include "window_frame.h"
+
+static int frame_index(void) {
+    const char *e = getenv("SSBU_FRAME_INDEX");
+    return e && e[0] >= '0' && e[0] <= '2' && !e[1] ? e[0] - '0' : 1;
+}
+
+int frame_index_sync(void) {
+    const char *s = getenv("SSBU_FRAME_INDEX_SYNC");
+    int on = frame_index() == 0 && !(s && *s == '0');
+#ifndef _WIN32
+    on = 0;
+#endif
+    fprintf(stderr, "[latency] SSBU_FRAME_INDEX_SYNC=%d (%s, 0: legacy handoff)\n",
+            on, on ? "index 0: release then present the acquired slot's new write" : "normal VI");
+    return on;
+}
 
 static int frame_index_shift(void) {
     static int v = -1;
     if (v < 0) {
-        const char *e = getenv("SSBU_FRAME_INDEX");
-        int n = e && *e ? atoi(e) : 1;
-        if (n < 0 || n > 2) n = 1;
+        int n = frame_index();
         v = 2 - n;   /* (how far the count is moved back: the game adds 2) */
-        if (v) fprintf(stderr, "[latency] frame index: %d behind (the game's own: 2)\n", n);
+        fprintf(stderr, "[latency] frame index: %d behind (the game's own: 2)\n", n);
     }
     return v;
 }

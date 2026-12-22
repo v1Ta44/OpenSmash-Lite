@@ -33,6 +33,7 @@
 #include "display.h"
 #include "gpu_aspect.h"
 #include "gpu_backend.h"
+#include "window_frame.h"
 #include "gpu_nvcache.h"
 #include "gpu_shader.h"
 #include "gpu_shader_cache.h"
@@ -904,6 +905,7 @@ static float render_scale = 1.0f;
 
 typedef struct Surface {
     u64 guest;
+    u64 write_batch;
     u32 width, height, format, depth;   /* the game's size and format: what it is known by */
     u32 hw, hh;                         /* the host image's size (scaled) */
     float wide;                         /* how much wider than the game's shape (gpu_aspect.c; 1: not widened) */
@@ -1082,10 +1084,12 @@ static void vk_clear(const u32 *regs, u32 arg) {
             VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             VkCommandBuffer cb = outside();
             vkCmdClearColorImage(cb, s->image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &range);
+            if (window_sync) s->write_batch = window_write(s->guest);
             sync_all(cb);
         } else if (s) {   /* only some channels: a masked draw */
             float c[4] = {f32_of(regs[0x360]), f32_of(regs[0x361]), f32_of(regs[0x362]), f32_of(regs[0x363])};
             if (!clear_channels(s, c, (arg >> 2) & 0xF)) vk_stat_clears_skipped++;
+            else if (window_sync) s->write_batch = window_write(s->guest);
         }
     }
     if (arg & 3) {   /* depth, stencil */
@@ -1147,6 +1151,7 @@ static void vk_blit2d(const u32 *regs) {
         b.dstOffsets[0].y == b.dstOffsets[1].y) { leave(); return; }
     VkCommandBuffer c = outside();
     vkCmdBlitImage(c, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    if (window_sync) dst->write_batch = window_write(dst->guest);
     sync_all(c);
     leave();
 }
@@ -1427,6 +1432,10 @@ void watchdog_frame(void);   /* debug_watchdog.c (the freeze watchdog's "a frame
 static void vk_present_(u64 guest, u32 width, u32 height) {
     (void)width; (void)height;
     enter();
+    if (window_request.serial) {
+        Surface *target = find_color(guest);
+        if (!target || !window_matches(guest, target->write_batch)) { leave(); return; }
+    }
     { void gpu_lat_shown_note(u64 g); gpu_lat_shown_note(guest); }   /* (SSBU_LAT_TRACE: the picture's logic frame, gpu.c) */
     watchdog_frame();
     hitch_present();
@@ -1531,6 +1540,7 @@ static void vk_present_(u64 guest, u32 width, u32 height) {
         }
         display_before_present();   /* (gpu_display.c: the loading animation stops) */
         VkResult pr = vkQueuePresentKHR(queue, &pi);
+        if (window_request.serial) window_presented = pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR;
         present_spacing();
         if (pr == VK_SUBOPTIMAL_KHR || pr == VK_ERROR_OUT_OF_DATE_KHR) recreate = 1;
         else check(pr, "showing a frame");
@@ -5869,6 +5879,8 @@ static void vk_draw_(const u32 *regs, const CbBinding cb[STAGES][18], int indexe
         }
         vkCmdDrawIndexed(c, regs[M_DRAW_INDEX_COUNT], 1, 0, vs->glslang ? 0 : (int32_t)regs[M_GLOBAL_BASE_VERTEX], 0);
     } else vkCmdDraw(c, regs[M_VERTEX_ARRAY_COUNT], 1, vs->glslang ? 0 : regs[M_VERTEX_ARRAY_START], 0);
+    if (window_sync) for (u32 i = 0; i < count; i++)
+        if (rts[i]) rts[i]->write_batch = window_write(rts[i]->guest);
     if (gpu_time_ms > 0) {
         int n = snprintf(gpu_desc, GPU_DESC, "%s rendering %ux%u, %u colour (%d %ux%u) depth %d; blend %u/%u/%u depth test %u write %u;",
                          began ? "new" : "open", area_w, area_h, ncolor, ncolor && rts[0] ? (int)rts[0]->storage : -1,
