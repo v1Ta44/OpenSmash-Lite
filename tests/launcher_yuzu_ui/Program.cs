@@ -189,10 +189,78 @@ static class Tests
                       "YuzuRoomForm auto-splits full-width host:port input");
             }
 
+            string? originalUpdateMode = Environment.GetEnvironmentVariable("OPENSMASH_UPDATE");
+            string? originalUpdateRepo = Environment.GetEnvironmentVariable("OPENSMASH_REPO");
+            string? originalReleaseDir = Environment.GetEnvironmentVariable("OPENSMASH_RELEASE_DIR");
+            string gitPath = Path.Combine(repo, ".git");
+            string UpdateText(string field) => (string)type.GetField(field, flags)!.GetValue(launcher)!;
+            void RunUpdateMethod(string name, params object[] args)
+            {
+                var task = (Task)type.GetMethod(name, flags)!.Invoke(launcher, args)!;
+                var watch = Stopwatch.StartNew();
+                while (!task.IsCompleted && watch.Elapsed < TimeSpan.FromSeconds(10))
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(10);
+                }
+                Check(task.IsCompleted, name + " completes locally");
+                task.GetAwaiter().GetResult();
+            }
+            try
+            {
+                Environment.SetEnvironmentVariable("OPENSMASH_UPDATE", null);
+                Environment.SetEnvironmentVariable("OPENSMASH_REPO", null);
+                Environment.SetEnvironmentVariable("OPENSMASH_RELEASE_DIR", null);
+                Directory.CreateDirectory(gitPath);
+                Check(Updater.SourceCheckout(repo) && Updater.DevCopy(repo), "Git directory identifies a development workspace");
+                type.GetField("_updateHead", flags)!.SetValue(launcher, new string('a', 40));
+                RunUpdateMethod("CheckForUpdatesAsync", false, false);
+                Check(UpdateText("_updateState") == "source" && UpdateText("_updateHead") == "", "source check clears stale GitHub comparison");
+                Check(UpdateText("_updateMessage").Contains("source workspace"), "source workspace explains Git and local builds");
+                RunUpdateMethod("ApplyUpdateAsync");
+                Check(UpdateText("_updateState") == "source" && !File.Exists(Path.Combine(repo, "portable-manifest.json")), "source update cannot turn the checkout into a portable install");
+                Directory.Delete(gitPath);
+                File.WriteAllText(gitPath, "gitdir: missing-test-worktree\n");
+                Check(Updater.SourceCheckout(repo) && Updater.DevCopy(repo), "Git worktree file identifies a development workspace");
+                Check(!(bool)type.GetProperty("ReleaseMode", flags)!.GetValue(launcher)!, "Git worktree is excluded from release installation updates");
+                RunUpdateMethod("CheckForUpdatesAsync", false, false);
+                Check(UpdateText("_updateState") == "source", "Git worktree check stays local");
+                Environment.SetEnvironmentVariable("OPENSMASH_REPO", "v1Ta44/OpenSmash-Lite");
+                RunUpdateMethod("CheckForUpdatesAsync", false, false);
+                Check(UpdateText("_updateState") == "source", "configured mirror does not bypass source workspace protection");
+                Environment.SetEnvironmentVariable("OPENSMASH_REPO", null);
+                Environment.SetEnvironmentVariable("OPENSMASH_UPDATE", "force");
+                Check(Updater.SourceCheckout(repo) && !Updater.DevCopy(repo), "explicit force override is preserved");
+                RunUpdateMethod("CheckForUpdatesAsync", false, false);
+                Check(UpdateText("_updateState") == "disabled", "unconfigured source override does not claim to be current");
+                Environment.SetEnvironmentVariable("OPENSMASH_UPDATE", "off");
+                RunUpdateMethod("CheckForUpdatesAsync", false, false);
+                Check(UpdateText("_updateState") == "disabled" && UpdateText("_updateMessage").Contains("OPENSMASH_UPDATE=off"), "disabled checks do not claim to be current");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("OPENSMASH_UPDATE", originalUpdateMode);
+                Environment.SetEnvironmentVariable("OPENSMASH_REPO", originalUpdateRepo);
+                Environment.SetEnvironmentVariable("OPENSMASH_RELEASE_DIR", originalReleaseDir);
+                if (File.Exists(gitPath)) File.Delete(gitPath);
+                if (Directory.Exists(gitPath)) Directory.Delete(gitPath);
+            }
+
             File.WriteAllText(Path.Combine(repo, "portable-manifest.json"), "{}");
             using var portable = new LauncherForm(repo, repo, Path.Combine(repo, "build"), preview: true);
             var portableTabs = (SettingTab[])type.GetField("_settingsTabs", flags)!.GetValue(portable)!;
             Check(portableTabs.All(t => t.Name != "Storage") && portableTabs.Any(t => t.Name == "Update"), "portable retains update and hides source storage tools");
+            Check((bool)type.GetProperty("Portable", flags)!.GetValue(portable)!, "portable manifest continues to select the signed Lite updater");
+            try
+            {
+                Environment.SetEnvironmentVariable("OPENSMASH_UPDATE", "off");
+                var apply = (Task)type.GetMethod("ApplyUpdateAsync", flags)!.Invoke(portable, null)!;
+                Check(apply.IsCompleted, "disabled portable apply completes without launching the updater");
+                apply.GetAwaiter().GetResult();
+                Check((string)type.GetField("_updateState", flags)!.GetValue(portable)! == "disabled", "disabled portable apply keeps the disabled state");
+                Check(!Directory.Exists(Path.Combine(repo, "portable")), "disabled portable apply writes no updater files");
+            }
+            finally { Environment.SetEnvironmentVariable("OPENSMASH_UPDATE", originalUpdateMode); }
             launcher.Close();
             Console.WriteLine($"{count} checks passed");
             return 0;

@@ -889,9 +889,17 @@ namespace OpenSmash.Launcher
             _updateState = "checking";
             _updateMessage = "Checking update sources for a newer version\u2026";
             _updateDetail = "";
+            _updateHead = "";
+            _updateBehind = 0;
             Invalidate();
             try
             {
+                if (OpenSmash.Core.Updater.Off)
+                {
+                    _updateState = "disabled";
+                    _updateMessage = "Update checks are disabled by OPENSMASH_UPDATE=off.";
+                    return;
+                }
                 if (Portable)
                 {
                     _updateMessage = await OpenSmash.Core.PortableUpdate.RunAsync(_repo, false);
@@ -900,10 +908,18 @@ namespace OpenSmash.Launcher
                     _updateBehind = available ? 1 : 0;
                     return;
                 }
-                if (OpenSmash.Core.Updater.Off || (UpdateRepo.Length == 0 && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OPENSMASH_RELEASE_DIR"))))
+                if (OpenSmash.Core.Updater.DevCopy(_repo))
                 {
-                    _updateState = "uptodate";
-                    _updateMessage = "Lite updates disabled or no repository configured.";
+                    _updateLocal = await Task.Run(FindLocalCommit);
+                    _updateState = "source";
+                    _updateMessage = "This is a source workspace. Manage its branch with Git and rebuild locally. Use a portable installation for signed release updates.";
+                    _updateDetail = "Portable players use the signed Gitee update source with GitHub fallback.";
+                    return;
+                }
+                if (UpdateRepo.Length == 0 && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OPENSMASH_RELEASE_DIR")))
+                {
+                    _updateState = "disabled";
+                    _updateMessage = "No Lite update repository is configured.";
                     return;
                 }
                 if (ReleaseMode) { await CheckReleaseAsync(); return; }   // (v0.5.0: the release channel)
@@ -1264,6 +1280,12 @@ namespace OpenSmash.Launcher
         async Task ApplyUpdateAsync()
         {
             if (_updateApplying || _updateChecking) return;
+            if (OpenSmash.Core.Updater.Off)
+            {
+                _updatePrompt = false;
+                await CheckForUpdatesAsync(false);
+                return;
+            }
             if (ArenaPlayBusy || _arenaState.GameRunning || _arena?.Busy == true)
             {   // (never while SSBU Arena runs or installs: its game and its setup use OpenSmash's files and this launcher)
                 _updatePrompt = false;
@@ -1291,6 +1313,11 @@ namespace OpenSmash.Launcher
                 }
                 catch (Exception ex) { _updateState = "error"; _updateMessage = ShortError(ex.Message); }
                 finally { _updateApplying = false; ClearLoad(); Invalidate(); }
+                return;
+            }
+            if (OpenSmash.Core.Updater.DevCopy(_repo))
+            {
+                await CheckForUpdatesAsync(false);
                 return;
             }
             if (OpenSmash.Core.Updater.Off || UpdateRepo.Length == 0) return;

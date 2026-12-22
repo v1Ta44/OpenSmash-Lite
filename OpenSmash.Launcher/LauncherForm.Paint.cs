@@ -2122,7 +2122,9 @@ namespace OpenSmash.Launcher
             string status; Color color;
             switch (_updateState)
             {
-                case "checking": status = "CHECKING GITHUB\u2026"; color = Theme.Muted; break;
+                case "checking": status = "CHECKING UPDATE SOURCES\u2026"; color = Theme.Muted; break;
+                case "source": status = "SOURCE WORKSPACE"; color = Theme.Text; break;
+                case "disabled": status = "UPDATES DISABLED"; color = Theme.Muted; break;
                 case "updating": status = "UPDATING OPENSMASH\u2026"; color = Theme.Accent; break;
                 case "available": status = Portable ? "UPDATE AVAILABLE" : _updateBehind == 1 ? "1 NEW COMMIT" : UiLocale.Interpolate($"{_updateBehind} NEW COMMITS"); color = Theme.Accent; break;
                 case "uptodate": status = "UP TO DATE"; color = Theme.Text; break;
@@ -2131,14 +2133,14 @@ namespace OpenSmash.Launcher
             }
             Theme.Label(g, status, FD(34 * s), A(color), x + pad, listTop + 38 * s, 34 * s, 0.34f * s);
             float ty = listTop + 90 * s;
-            string message = string.IsNullOrEmpty(_updateMessage) ? "Check GitHub for a newer version of OpenSmash. Play is paused while an update installs." : _updateMessage;
+            string message = string.IsNullOrEmpty(_updateMessage) ? "Check update sources for a newer version of OpenSmash. Play is paused while an update installs." : _updateMessage;
             if (Portable && message.StartsWith("Available ", StringComparison.Ordinal))
                 message = UiLocale.Format("Version {0} is available.", message["Available ".Length..].Split(' ')[0]);
             Theme.DrawWrapped(g, message, FB(15 * s), A(Theme.Muted), x + pad, ty, cwIn - pad * 2, 64 * s);
             if (!string.IsNullOrEmpty(_updateDetail)) Theme.DrawWrapped(g, _updateDetail, FB(13 * s), A(Theme.Dim), x + pad, ty + 70 * s, cwIn - pad * 2, 54 * s);
             // (the three versions a report asks for: OpenSmash.Core.VersionInfo; the game's Esc menu shows them too)
             if (!Portable) Theme.Label(g, OpenSmash.Core.VersionInfo.Line(_repo), FM(12 * s), A(Theme.Dim), x + pad, listTop + ch - 110 * s, 16 * s, 12 * s * 0.08f);
-            if (!Portable && (_updateLocal.Length > 0 || _updateHead.Length > 0))
+            if (!Portable && _updateHead.Length > 0)
             {
                 Font vf = FM(12 * s);
                 string versions = UiLocale.Interpolate($"THIS COPY  {(_updateLocal.Length > 0 ? ShortCommit(_updateLocal) : "?")}   \u00B7   GITHUB  {(_updateHead.Length > 0 ? ShortCommit(_updateHead) : "?")}");

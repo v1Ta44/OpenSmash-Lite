@@ -38,8 +38,12 @@ namespace OpenSmash.Core
 
         public static string ExePath => Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule.FileName;
 
+        /// <summary>a Git checkout, including worktrees whose .git marker is a file</summary>
+        public static bool SourceCheckout(string root) => root != null &&
+            (Directory.Exists(Path.Combine(root, ".git")) || File.Exists(Path.Combine(root, ".git")));
+
         /// <summary>a developer's git checkout: nothing is changed there unless OPENSMASH_UPDATE=force</summary>
-        public static bool DevCopy(string root) => root != null && Directory.Exists(Path.Combine(root, ".git")) && Mode != "force";
+        public static bool DevCopy(string root) => SourceCheckout(root) && Mode != "force";
 
         /// <summary>(OPENSMASH_RESUME_AFTER_SWAP, on unless 0) a launcher started by the one it replaced in the middle of an
         /// Update (--updated) goes on with the game's part once its check finds the release, whether or not the boot

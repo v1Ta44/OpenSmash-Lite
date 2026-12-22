@@ -22,7 +22,7 @@ namespace OpenSmash.Launcher
         {
             try
             {
-                if (PortableUpdate.IsPortable(repo) || Updater.Off || Directory.Exists(Path.Combine(repo, ".git"))) return;
+                if (PortableUpdate.IsPortable(repo) || Updater.Off || Updater.SourceCheckout(repo)) return;
                 string channel = File.Exists(Path.Combine(repo, "config", "update_channel.txt")) ? Updater.Channel(repo) : "stable";
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                 var r = Releases.LatestAsync(channel, cts.Token).GetAwaiter().GetResult();
@@ -53,7 +53,7 @@ namespace OpenSmash.Launcher
 
         /// <summary>this copy follows releases: not a git checkout, not on the "main" channel, updates not turned off</summary>
         bool Portable => PortableUpdate.IsPortable(_repo);
-        bool ReleaseMode => !Portable && !Updater.Off && !Directory.Exists(Path.Combine(_repo, ".git")) && ChannelSetting() != "main";
+        bool ReleaseMode => !Portable && !Updater.Off && !Updater.SourceCheckout(_repo) && ChannelSetting() != "main";
 
         /// <summary>CheckForUpdatesAsync's release form: the same states and texts</summary>
         async Task CheckReleaseAsync()
