@@ -18,6 +18,7 @@
  *                  let go a frame: "ok"
  *   type TEXT      type the characters (5: the Lobby page), then a frame: "ok"
  *   frame SECS     the menu's frames for that long, as the vsync thread runs them (0: one): "ok"
+ *   delay STATE BYTE SETTER  simulate a setup (1) or a step (0) and print the applied delay (Windows Yuzu tests)
  *   rows           a frame, then "rows OPEN PAGE SEL N FOOT" (FOOT: 1 on Restart game, 2 on Quit game, else 0) and N
  *                  lines "row ID KIND|LABEL|VALUE|NOTE|HELP"
  *                  (a HELP of several lines on one, " / " between them)
@@ -80,8 +81,30 @@ int rt_upnp_add(u16 port_, const char *lan, const char *what, char *pub, size_t 
 void rt_upnp_remove(void) {}
 SHORT GetAsyncKeyState(int vk) { (void)vk; return 0; }   /* (no keys held: the window's) */
 #endif
-int online_delay_setting(void) { return -1; }   /* (hle_online_delay.c: auto) */
+#ifdef TEST_ROOM_DELAY
+/* Only the guest originals and unrelated services are stubs. Exercise both
+ * production wrappers, including the delay seen by the original game step. */
+#include "../../runtime/net_results.h"
+void hle_wrap_71016cc940(Cpu *c);
+void hle_wrap_71016d7730(Cpu *c);
+static u8 step[256], game_choice, observed;
+void f_71016cc940_orig(Cpu *c) { st8(c->x[0] + 0x41, game_choice); }
+void f_71016d7730_orig(Cpu *c) { observed = ld8(c->x[0] + 0x41); }
+void f_7101705be0_orig(Cpu *c) { abort(); }
+void f_7101705d60_orig(Cpu *c) { abort(); }
+void rt_call(Cpu *c, u64 addr) { abort(); }
+int rb_online_match_now(void) { return 0; }
+int rb_online_match_reported(void) { return 0; }
+int rb_sd_hold_now(void) { return 0; }
+int rb_gn_fight_over(void) { return -1; }
+int rb_online_self_cut(void) { return 0; }
+int rb_mastery_take(MatchMastery *out, int me) { return 0; }
+void results_match_played(const MatchPlayed *m) { abort(); }
+uint64_t results_match_id_addresses(const uint32_t *ips, int n, int mode) { abort(); }
+#else
+int online_delay_setting(void) { return -1; }
 int online_delay_last_auto(void) { return -1; }
+#endif
 void display_fit(unsigned w, unsigned h, unsigned *x, unsigned *y, unsigned *fw, unsigned *fh) {   /* (gpu_display.c's: the picture's 16:9 place) */
     if ((unsigned long long)w * 9 > (unsigned long long)h * 16) { *fh = h; *fw = h * 16 / 9; }
     else { *fw = w; *fh = w * 9 / 16; }
@@ -343,6 +366,24 @@ int main(int argc, char **argv) {
             frame();
             say("ok");
         } else if (!strcmp(what, "frame") && sscanf(line, "frame %lf", &secs) == 1) { frames(secs); say("ok"); }
+#ifdef TEST_ROOM_DELAY
+        else if (!strcmp(what, "delay")) {
+            /* Zero-filled game globals used by the match, controller and penalty checks. */
+            static void *globals;
+            if (!globals) globals = VirtualAlloc((void *)0x71052c0000ull, 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            int state, game, setter;
+            if (!globals || sscanf(line, "delay %d %d %d", &state, &game, &setter) != 3) { say("error"); continue; }
+            Cpu c = {0};
+            c.x[0] = (u64)step;
+            step[0x62] = (u8)state;
+            game_choice = (u8)game;
+            observed = 255;
+            if (setter) hle_wrap_71016cc940(&c);
+            else { step[0x41] = game_choice; hle_wrap_71016d7730(&c); }
+            printf("%d\n", setter ? step[0x41] : observed);
+            fflush(stdout);
+        }
+#endif
         else if (!strcmp(what, "rows")) cmd_rows();
         else if (!strcmp(what, "draw")) cmd_draw();
         else if (!strcmp(what, "toast")) cmd_toast();

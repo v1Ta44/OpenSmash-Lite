@@ -1,4 +1,5 @@
 using System;
+using OnlineDelay = OpenSmash.Core.OnlineDelay;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -166,10 +167,9 @@ namespace OpenSmash.Launcher
         // Settings dropdown state
         string _openDropdownKey = null;
         int _dropdownHoverIndex = -1;
-        int _lastClickX = 0;
-        float _volTrackX, _volTrackW, _volTrackY, _volTrackH;
-        bool _volTrackValid;
-        bool _volDragging;
+        float _sliderX, _sliderWidth;
+        string? _draggingSlider;
+        readonly HashSet<string> _expandedSettings = new();
         TextBox _settingEdit;
         string _editingKey;
         bool _settingsLoaded;
@@ -313,7 +313,7 @@ namespace OpenSmash.Launcher
                 }
             };
             // Back in front (after the game, whose settings menu writes the same files, or a text editor): the files are
-            // read again, so the page and the renderer chip show what the game will use.
+            // read again, so the page shows what the game will use.
             Activated += (s, e) =>
             {
                 var before = (_rendererIni, _gpuIni);
@@ -332,7 +332,7 @@ namespace OpenSmash.Launcher
                 if (!Portable) _ = EnsureOwnPythonAsync();   // (not awaited: the launcher does not wait for pip, nor stop if it fails)
                 UpdateMods();
                 ScanForNewMods();
-                // (an online_server.txt without a line: the official lobby, the default - OpenSmash.Core.OnlineSettings)
+                // (an online_server.txt without a line: offline by default - OpenSmash.Core.OnlineSettings)
                 OpenSmash.Core.OnlineSettings.EnsureLine(GameFolder.ConfigFile(_repo, "online_server.txt"));
                 AccountInit();
                 RegionView();
@@ -349,19 +349,23 @@ namespace OpenSmash.Launcher
 
             _settingsTabs = new[]
             {
-                new SettingTab { Name = "Display", SettingKeys = new[] { "ui_language", "window", "window_size", "pacing" } },
-                new SettingTab { Name = "Graphics", SettingKeys = new[] { "render_scale", "gpu", "renderer", "overlay", "hide_cursor" } },
-                new SettingTab { Name = "Audio", SettingKeys = new[] { "volume" } },
-                new SettingTab { Name = "Online", SettingKeys = new[] { "name", "lobby", "region", "code", "server", "direct", "yuzu_server", "yuzu_port", "yuzu_nickname", "yuzu_password", "yuzu_profile", "net_ping", "reports", "setup_reports", "telemetry" } },   // ("direct": This network (LAN) only - the official lobbies are relay only)
-                new SettingTab { Name = "Controllers", SettingKeys = new[] { "keyboard_player", "background", "remap", "pads" } },
+                new SettingTab { Name = "Display", SettingKeys = new[] { "ui_language", "window", "window_size", "volume", "render_scale", "overlay", "hide_cursor", "advanced_display", "pacing", "renderer", "gpu" } },
+                new SettingTab { Name = "Controllers", SettingKeys = new[] { "remap", "keyboard_player", "background", "advanced_pads", "pads" } },
+                new SettingTab { Name = "Online", SettingKeys = new[] { "lobby", "online_delay", "yuzu_server", "yuzu_port", "yuzu_nickname", "yuzu_password", "yuzu_profile", "advanced_online", "name", "region", "code", "server", "direct", "net_ping", "reports", "setup_reports", "telemetry" } },
                 new SettingTab { Name = "Theme", SettingKeys = new[] { "theme_preset", "theme_accent", "theme_background", "theme_text", "theme_save", "theme_reset" } },   // (as OpenSmash.Avalonia's: LauncherForm.Theme.cs)
                 new SettingTab { Name = "Update", SettingKeys = Array.Empty<string>() },
                 new SettingTab { Name = "DLC", SettingKeys = Array.Empty<string>() },   // (LauncherForm.Dlc.cs: add DLC after the install)
                 new SettingTab { Name = "Storage", SettingKeys = Array.Empty<string>() },
             };
 
+            if (Portable) _settingsTabs = _settingsTabs.Where(tab => tab.Name != "Storage").ToArray();
+
             _settings = new[]
             {
+                new Setting { Key = "advanced_display", Label = "Advanced" },
+                new Setting { Key = "advanced_pads", Label = "Advanced" },
+                new Setting { Key = "advanced_online", Label = "Advanced" },
+                new Setting { Key = "online_delay", Label = "Input delay", Slider = true, Values = SettingDefaults.Choices["online_delay"] },
                 new Setting { Key = "ui_language", Label = "Interface language", Values = UiLocale.Codes, Labels = UiLocale.Names },
                 new Setting { Key = "window", Label = "Window", Values = SettingDefaults.Choices["window"], Labels = new[] { "A window", "Borderless (whole monitor)", "Full screen" } },
                 new Setting { Key = "window_size", Label = "Window size", Values = SettingDefaults.Choices["window_size"] },
@@ -374,7 +378,7 @@ namespace OpenSmash.Launcher
                 new Setting { Key = "volume", Label = "Volume", Slider = true },
                 new Setting { Key = "name", Label = "Your name", Text = true },
                 // (the official lobby is relay only, one server a region)
-                new Setting { Key = "lobby", Label = "Lobby", Values = SettingDefaults.LobbyValues(true), Labels = SettingDefaults.LobbyLabels(true) },
+                new Setting { Key = "lobby", Label = "Play mode", Values = SettingDefaults.LobbyValues(true), Labels = SettingDefaults.LobbyLabels(true) },
                 // (the official lobbies, one a region: OpenSmash.Core.ServerRegion; config\server_region.txt, the game's menu writes it too)
                 new Setting { Key = "region", Label = "Server region", Values = SettingDefaults.Choices["region"], Labels = SettingDefaults.RegionLabels },
                 new Setting { Key = "code", Label = "Lobby code", Text = true },
@@ -395,7 +399,7 @@ namespace OpenSmash.Launcher
                 new Setting { Key = "telemetry", Label = "Send performance summaries", Values = new[] { "on", "off" }, Labels = new[] { "On", "Off" } },
                 new Setting { Key = "keyboard_player", Label = "Keyboard plays as", Values = new[] { "1", "2", "3", "4", "5", "6", "7", "8", "0" }, Labels = new[] { "Player 1", "Player 2", "Player 3", "Player 4", "Player 5", "Player 6", "Player 7", "Player 8", "Nobody (no keyboard)" } },
                 new Setting { Key = "background", Label = "Controllers in the background", Values = new[] { "1", "0" }, Labels = new[] { "Work while another window is in front", "Only while the game is in front" } },
-                new Setting { Key = "remap", Label = "Remap a controller", Values = new[] { "open" }, Labels = new[] { "Press a button for each of the game's" } },
+                new Setting { Key = "remap", Label = "Remap a controller", Values = new[] { "open" }, Labels = new[] { "Set up buttons" } },
                 new Setting { Key = "pads", Label = "controllers.ini", Values = new[] { "open" }, Labels = new[] { "Open the file" } },
                 // (Settings > Theme: LauncherForm.Theme.cs - the preset list is filled there, the color rows show their hex)
                 new Setting { Key = "theme_preset", Label = "Color preset", Values = new[] { "custom" }, Labels = new[] { "Custom colors" } },
@@ -448,13 +452,10 @@ namespace OpenSmash.Launcher
         {
             _version = GameFolder.Version(_repo);
             _built = GameFolder.IsBuilt(_repo);
-            _plugins = 0;
-            if (Directory.Exists(_pluginsDir))
-                _plugins = Directory.GetFiles(_pluginsDir, "*.nro").Length;
             ReadRendererIni();
         }
 
-        // The renderer the game will start with, for the chip before the Settings page has read the files.
+        // The renderer the game will start with, for shader preparation before the Settings page has read the files.
         void ReadRendererIni()
         {
             try
@@ -2030,6 +2031,7 @@ namespace OpenSmash.Launcher
             // A value the files don't have is the game's own default (SettingDefaults.cs, checked against the runtime).
             string D(string key) => IniValue(display, "", key) ?? SettingDefaults.Of(key);
             _iniValues["ui_language"] = D("ui_language");
+            _iniValues["online_delay"] = OnlineDelay.Format(OnlineDelay.Read(_repo));
             UiLocale.Select(_iniValues["ui_language"]);
             foreach (string key in new[] { "window", "width", "height", "pacing", "render_scale", "gpu", "hide_cursor", "overlay", "net_ping", "volume" })
                 _iniValues[key] = D(key);
@@ -2040,10 +2042,10 @@ namespace OpenSmash.Launcher
             // online_server.txt is the truth (the game's settings menu writes it too); launcher.ini only remembers the
             // code and the server typed here, for when that choice is picked again.
             string serverFile = GameFolder.ConfigFile(_repo, "online_server.txt");
-            // (no file, or no line: the official lobby, the launchers' default - OpenSmash.Core.OnlineSettings; written below)
+            // Fresh Lite installs start offline, including before the first game launch.
             string line = File.Exists(serverFile) ? FirstLine(serverFile) : "";
             bool unset = string.IsNullOrWhiteSpace(line);
-            if (unset) line = OpenSmash.Core.OnlineSettings.Official;
+            if (unset) line = SettingDefaults.OfFile("online_server.txt");
             var (lobby, code, server) = SettingDefaults.LobbyFromLine(line);
             string launcherIni = GameFolder.ConfigFile(_repo, "launcher.ini");
             string backend = IniValue(launcherIni, "opensmash", "net_backend") ?? "";
@@ -2079,8 +2081,7 @@ namespace OpenSmash.Launcher
             // (Europe, North America East or South America: "auto" shows as the region it plays on, written only when one is picked)
             _iniValues["region"] = OpenSmash.Core.OnlineSettings.RegionShown(_repo);
             // (what the lobby choice does not use, shown reset: an official lobby's leftover code, server or Direct
-            // connections from an older launcher's files - the game's line has none of them; an unset line is written
-            // below as the official lobby)
+            // connections from an older launcher's files - the game's line has none of them)
             OpenSmash.Core.OnlineSettings.Normalize(_iniValues);
             if (unset) _changed.Add("lobby");
             _lobbyShown = _iniValues["lobby"];
@@ -2095,10 +2096,7 @@ namespace OpenSmash.Launcher
                 gpu.Values = gpu.Values.Append(_iniValues["gpu"]).ToArray();
                 gpu.Labels = gpu.Labels.Append(_iniValues["gpu"]).ToArray();
             }
-            // (hosting is the Host / Join button's: listed only while the game's menu has it set)
-            var lobbyRow = _settings.First(s => s.Key == "lobby");
-            lobbyRow.Values = LobbyValues(_iniValues["lobby"] == "host");
-            lobbyRow.Labels = LobbyLabels(_iniValues["lobby"] == "host");
+            RefreshLobbyChoices();
             _settingsLoaded = true;
             _settingsStamp = SettingsFilesStamp();
             var size = _settings.First(s => s.Key == "window_size");
@@ -2148,12 +2146,20 @@ namespace OpenSmash.Launcher
         // editor. A change made here and not yet written (a private lobby still without its code) stays as it is.
         void ReloadSettingsIfChanged()
         {
-            if (!_settingsLoaded || _editingKey != null || _persisting || _volDragging) return;
+            if (!_settingsLoaded || _editingKey != null || _persisting || _draggingSlider != null) return;
+            // A later write to another file can mask the delay timestamp, including on game exit.
+            string delay = OnlineDelay.Format(OnlineDelay.Read(_repo));
+            if (_iniValues.GetValueOrDefault("online_delay") != delay)
+            {
+                _iniValues["online_delay"] = delay;
+                Invalidate();
+            }
             if (SettingsFilesStamp() == _settingsStamp) return;
             var pending = _changed.ToDictionary(k => k, k => _iniValues.GetValueOrDefault(k, ""));
             try { ReadSettings(); }
             catch { return; }
             foreach (var kv in pending) { _iniValues[kv.Key] = kv.Value; _changed.Add(kv.Key); }
+            if (pending.TryGetValue("lobby", out var mode)) { _lobbyShown = mode; RefreshLobbyChoices(); }
             if (pending.ContainsKey("window_size") && !_settings.First(s => s.Key == "window_size").Values.Contains(_iniValues["window_size"]))
                 _settings.First(s => s.Key == "window_size").Values = new[] { _iniValues["window_size"] }.Concat(_settings.First(s => s.Key == "window_size").Values).ToArray();
             Invalidate();
@@ -2174,6 +2180,7 @@ namespace OpenSmash.Launcher
         string ShownValue(Setting s)
         {
             string v = _iniValues.GetValueOrDefault(s.Key, s.Text || s.Slider || s.Values.Length == 0 ? "" : s.Values[0]);
+            if (s.Key.StartsWith("advanced_")) return _expandedSettings.Contains(s.Key) ? "Collapse" : "Expand";
             if (s.Slider) return v;
             if (s.Secret) return string.IsNullOrEmpty(v) ? "optional (not saved)" : new string('\u2022', Math.Min(v.Length, 16));
             if (s.Key == "yuzu_port") return v == "" ? OpenSmash.Core.YuzuRoomSettings.DefaultPort.ToString() : v;
@@ -2268,6 +2275,21 @@ namespace OpenSmash.Launcher
         {
             if (IsArenaKey(key)) { ArenaWrite(key, value); return; }   // (Settings > SSBU Arena: LauncherForm.ArenaSettings.cs)
             if (key == "theme_preset") { ApplyThemePreset(value); return; }   // (launcher.ini [theme]: LauncherForm.Theme.cs)
+            if (key == "online_delay")
+            {
+                int frames = OnlineDelay.Parse(value);
+                try
+                {
+                    OnlineDelay.Save(_repo, frames);
+                    _iniValues[key] = OnlineDelay.Format(frames);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _iniValues[key] = OnlineDelay.Format(OnlineDelay.Read(_repo));
+                    UiLocale.Message(UiLocale.Text("Could not save the settings.\n\n") + ex.Message, "OpenSmash");
+                }
+                return;
+            }
             if (key == "yuzu_password")
             {
                 _iniValues["yuzu_password"] = value;
@@ -2291,6 +2313,7 @@ namespace OpenSmash.Launcher
                 if (before == "host" && value == "private" && _iniValues.GetValueOrDefault("code", "") == "")
                 { _iniValues["code"] = IniValue(GameFolder.ConfigFile(_repo, "launcher.ini"), "opensmash", "code") ?? ""; _changed.Add("code"); }
                 _lobbyShown = value;
+                RefreshLobbyChoices();
                 if (_editingKey is "code" or "server" or "name" or "yuzu_server" or "yuzu_port" or "yuzu_nickname" or "yuzu_password" && !SettingVisible(_editingKey))
                 {
                     _settingEdit.Visible = false;
@@ -2510,7 +2533,7 @@ namespace OpenSmash.Launcher
             }
             
             if (name == "mods" || name == "setup_modding") UpdateMods();
-            if (name == "settings") { if (!_settingsLoaded) ReadSettings(); else ReloadSettingsIfChanged(); }
+            if (name is "settings" or "play") { if (!_settingsLoaded) ReadSettings(); else ReloadSettingsIfChanged(); }
 
             // The marketplace caches what is installed (plugins, loaders, mods) so its
             // requirement chips stay accurate; refresh it whenever it is opened.
@@ -2584,16 +2607,7 @@ namespace OpenSmash.Launcher
                 _modScroll = (int)Math.Round(Math.Clamp(frac, 0f, 1f) * _modMaxScroll);
                 Invalidate();
             }
-            if (_volDragging && _volTrackValid && _volTrackW > 0)
-            {
-                float frac = (e.X - _volTrackX) / _volTrackW;
-                frac = Math.Clamp(frac, 0f, 1f);
-                int val = (int)Math.Round(frac * 100f);
-                val = (int)(Math.Round(val / 5.0) * 5);
-                _iniValues["volume"] = val.ToString();
-                _changed.Add("volume");
-                Invalidate();
-            }
+            if (_draggingSlider != null) PreviewSlider(_draggingSlider, e.X);
             string id = HitAt(e.X, e.Y);
             if (id != _hover)
             {
@@ -2637,7 +2651,7 @@ namespace OpenSmash.Launcher
             if (e.Button == MouseButtons.Left)
             {
                 string id = HitAt(e.X, e.Y);
-                if (!string.IsNullOrEmpty(id) && id != "setscroll" && id != "modscroll" && !id.StartsWith("vol:"))
+                if (!string.IsNullOrEmpty(id) && id != "setscroll" && id != "modscroll" && !id.StartsWith("slider:"))
                 {
                     if (_pressed != id) { _pressed = id; Invalidate(); }
                 }
@@ -2679,7 +2693,13 @@ namespace OpenSmash.Launcher
                 else if (!string.IsNullOrEmpty(id))
                 {
                     Tag = id;
-                    if (id.StartsWith("vol:")) _volDragging = true;
+                    if (id.StartsWith("slider:"))
+                    {
+                        CloseDropdown();
+                        _draggingSlider = id.Substring("slider:".Length);
+                        _sel = Array.FindIndex(GetVisibleSettings(), row => row.Key == _draggingSlider);
+                        PreviewSlider(_draggingSlider, e.X);
+                    }
                 }
                 else
                 {
@@ -2713,14 +2733,14 @@ namespace OpenSmash.Launcher
 
         void OnMouseUp(object sender, MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left && Tag is string id && HitAt(e.X, e.Y) == id)
+            if (_draggingSlider != null)
             {
-                _lastClickX = e.X;
-                ActivateHit(id);
+                PreviewSlider(_draggingSlider, e.X);
+                WriteSetting(_draggingSlider, _iniValues[_draggingSlider]);
+                _draggingSlider = null;
             }
-            if (_volDragging)
-                WriteSetting("volume", _iniValues.GetValueOrDefault("volume", "100"));
-            _volDragging = false;
+            else if (e.Button == MouseButtons.Left && Tag is string id && HitAt(e.X, e.Y) == id)
+                ActivateHit(id);
             _settingsThumbDrag = false;
             _modThumbDrag = false;
             Tag = null;
@@ -2899,8 +2919,8 @@ namespace OpenSmash.Launcher
             if (_view == "play") PlayKey(e);
             else if (_view == "home")
             {
-                if (e.KeyCode == Keys.Up) { _sel = (_sel + _menuItems.Length - 1) % _menuItems.Length; Invalidate(); }
-                if (e.KeyCode == Keys.Down) { _sel = (_sel + 1) % _menuItems.Length; Invalidate(); }
+                if (e.KeyCode is Keys.Up or Keys.Left) { _sel = (_sel + _menuItems.Length - 1) % _menuItems.Length; Invalidate(); }
+                if (e.KeyCode is Keys.Down or Keys.Right) { _sel = (_sel + 1) % _menuItems.Length; Invalidate(); }
                 if (e.KeyCode == Keys.Enter) ActivateHit($"menu:{_sel}");
                 if (e.KeyCode == Keys.Escape) Close();
             }
@@ -2968,7 +2988,8 @@ namespace OpenSmash.Launcher
                     {
                         var set = GetVisibleSetting(_sel);
                         if (set != null && set.Key == "remap") OpenRemap();
-                        else if (set != null && (ThemeAction(set) || ArenaSettingAction(set))) { }
+                        else if (set?.Key == "pads") OpenPadsFile();
+                        else if (set != null && (ToggleAdvanced(set) || ThemeAction(set) || ArenaSettingAction(set))) { }
                         else if (set != null && set.Text) BeginEdit(set);
                         else if (set == null || !set.Slider) ToggleDropdown(_sel);
                     }
@@ -2987,7 +3008,7 @@ namespace OpenSmash.Launcher
                     else
                         GoBack();
                 }
-                bool ctrl = (Control.ModifierKeys & Keys.Control) == Keys.Control;
+                bool ctrl = e.Control;
                 if (e.KeyCode == Keys.Left)
                 {
                     if (ctrl && _sel < GetVisibleSettingsCount()) { CycleSetting(GetVisibleSettingIndex(_sel), -1); Invalidate(); }
@@ -3035,7 +3056,7 @@ namespace OpenSmash.Launcher
             else if (id == "act:add") AddMod();
             else if (id == "act:remove") RemoveMod();
             else if (id == "act:refresh") { UpdateMods(); _ = PushInstalledState(); Invalidate(); }
-            else if (id == "act:rebuild") { _rebuildPrompt = true; PlayPopup(); Invalidate(); }
+            else if (!Portable && id == "act:rebuild") { _rebuildPrompt = true; PlayPopup(); Invalidate(); }
             else if (id == "setup_mode:scratch")
             {
                 _setupMode = "scratch";
@@ -3105,7 +3126,7 @@ namespace OpenSmash.Launcher
             }
             else if (id == "update_prompt:block") { }
             else if (id == "update:check") _ = CheckForUpdatesAsync(false);
-            else if (id == "update:build") StartMaintenanceBuild();
+            else if (!Portable && id == "update:build") StartMaintenanceBuild();
             else if (id == "storage:refresh") _ = StorageStatusAsync();
             else if (id == "storage:save_disk") ToggleSaveDisk();
             else if (id == "storage:move") _ = StorageMoveAsync();
@@ -3230,8 +3251,9 @@ namespace OpenSmash.Launcher
                     var set = _settings[idx];
                     if (set.Text) { BeginEdit(set); return; }
                     if (set.Key == "remap") { OpenRemap(); return; }
-                    if (ThemeAction(set) || ArenaSettingAction(set)) return;
-                    if (set.Slider || set.Key == "pads" || !SettingOn(set)) return;
+                    if (ToggleAdvanced(set) || ThemeAction(set) || ArenaSettingAction(set)) return;
+                    if (set.Key == "pads") { OpenPadsFile(); return; }
+                    if (set.Slider || !SettingOn(set)) return;
                     var visibleIdx = GetVisibleSettings().ToList().FindIndex(s => Array.IndexOf(_settings, s) == idx);
                     ToggleDropdown(visibleIdx);
                 }
@@ -3242,25 +3264,11 @@ namespace OpenSmash.Launcher
                     if (!SettingOn(set)) return;
                     if (set.Key == "remap") { OpenRemap(); return; }
                     if (set.Key == "pads") { OpenPadsFile(); return; }
-                    if (ThemeAction(set) || ArenaSettingAction(set)) return;
+                    if (ToggleAdvanced(set) || ThemeAction(set) || ArenaSettingAction(set)) return;
                     if (set.Slider) return;
                     if (set.Text) { BeginEdit(set); return; }
                     var visibleIdx = GetVisibleSettings().ToList().FindIndex(s => Array.IndexOf(_settings, s) == idx);
                     ToggleDropdown(visibleIdx);
-                }
-            }
-            else if (id.StartsWith("vol:"))
-            {
-                if (_volTrackValid && _volTrackW > 0)
-                {
-                    float frac = (_lastClickX - _volTrackX) / _volTrackW;
-                    frac = Math.Clamp(frac, 0f, 1f);
-                    int val = (int)Math.Round(frac * 100f);
-                    // snap to 5
-                    val = (int)(Math.Round(val / 5.0) * 5);
-                    _iniValues["volume"] = val.ToString();
-                    WriteSetting("volume", val.ToString());
-                    Invalidate();
                 }
             }
             else if (id.StartsWith("tab:"))
@@ -3293,10 +3301,41 @@ namespace OpenSmash.Launcher
         // The Online rows a lobby choice does not use are not shown at all (OpenSmash.Core.OnlineSettings): the official
         // lobby has no code, no server of one's own, no Direct connections; a server of one's own has no region.
         string? _lobbyShown;
+        void RefreshLobbyChoices()
+        {
+            var row = _settings.First(s => s.Key == "lobby");
+            bool hosting = _lobbyShown == "host";
+            var values = LobbyValues(hosting);
+            var labels = LobbyLabels(hosting);
+            // Always represent the active legacy choice without changing its saved configuration.
+            bool advanced = _expandedSettings.Contains("advanced_online");
+            var indices = Enumerable.Range(0, values.Length)
+                .Where(i => advanced || values[i] is "offline" or "yuzu" || values[i] == _lobbyShown).ToArray();
+            row.Values = indices.Select(i => values[i]).ToArray();
+            row.Labels = indices.Select(i => labels[i]).ToArray();
+        }
+
+        bool ToggleAdvanced(Setting set)
+        {
+            if (!set.Key.StartsWith("advanced_")) return false;
+            CommitEdit();
+            CloseDropdown();
+            if (!_expandedSettings.Add(set.Key)) _expandedSettings.Remove(set.Key);
+            if (set.Key == "advanced_online") RefreshLobbyChoices();
+            _sel = Array.IndexOf(GetVisibleSettings(), set);
+            Invalidate();
+            return true;
+        }
+
         bool SettingVisible(string key)
         {
+            if (key is "gpu" or "renderer" or "pacing") return _expandedSettings.Contains("advanced_display");
+            if (key == "pads") return _expandedSettings.Contains("advanced_pads");
+            if (!_expandedSettings.Contains("advanced_online") &&
+                key is "name" or "region" or "code" or "server" or "direct" or "net_ping" or "reports" or "setup_reports" or "telemetry")
+                return false;
             string lobby = _iniValues.GetValueOrDefault("lobby", OpenSmash.Core.OnlineSettings.Official);
-            if (key == "name") return lobby != OpenSmash.Core.OnlineSettings.Yuzu;
+            if (key == "name") return OpenSmash.Core.OnlineSettings.Shown(key, lobby);
             if (key is "code" or "server" or "direct" or "region" or "yuzu_server" or "yuzu_port" or "yuzu_nickname" or "yuzu_password" or "yuzu_profile")
                 return OpenSmash.Core.OnlineSettings.Shown(key, lobby, _regionOverride);
             return true;
@@ -3314,9 +3353,25 @@ namespace OpenSmash.Launcher
             Invalidate();
         }
 
+        void PreviewSlider(string key, int x)
+        {
+            if (_sliderWidth <= 0) return;
+            float fraction = Math.Clamp((x - _sliderX) / _sliderWidth, 0f, 1f);
+            _iniValues[key] = key == "online_delay"
+                ? OnlineDelay.Format((int)Math.Round(fraction * (OnlineDelay.Max + 1)) - 1)
+                : ((int)Math.Round(fraction * 20) * 5).ToString();
+            Invalidate();
+        }
+
         void CycleSetting(int i, int dir)
         {
             var s = _settings[i];
+            if (s.Slider)
+            {
+                int value = s.Key == "online_delay" ? OnlineDelay.Parse(_iniValues[s.Key]) : int.TryParse(_iniValues[s.Key], out int vol) ? vol : 100;
+                WriteSetting(s.Key, s.Key == "online_delay" ? OnlineDelay.Format(value + dir) : Math.Clamp(value + dir * 5, 0, 100).ToString());
+                return;
+            }
             if (s.Text || s.Values.Length == 0 || !SettingOn(s)) return;
             var vals = s.Values;
             string cur = _iniValues.GetValueOrDefault(s.Key, vals[0]);
@@ -3351,6 +3406,7 @@ namespace OpenSmash.Launcher
         {
             var setting = GetVisibleSetting(visibleIdx);
             if (setting == null || setting.Text || setting.Slider || setting.Values.Length == 0) return;
+            _sel = visibleIdx;
             if (_openDropdownKey == setting.Key)
                 CloseDropdown();
             else
@@ -4387,8 +4443,11 @@ namespace OpenSmash.Launcher
             if (vanilla && !full) return "play";
             string why = full ? PluginUpdateWhy(waiting, reason) : PluginRefreshWhy(waiting, _pluginRefreshReason);
             if (why.Length == 0) return "play";
+            if (Portable && full)
+                return UiLocale.Message(this, "Some mods need a different game version. Continue without those features?",
+                    "OpenSmash", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes ? "play" : "cancel";
             _pluginPromptKind = full ? "update" : "refresh";
-            _pluginPromptText = why;
+            _pluginPromptText = Portable ? UiLocale.Text("Refresh the changed mods before playing?") : why;
             _pluginPrompt = true;
             PlayPopup();
             _pluginPromptWait = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -4669,7 +4728,7 @@ namespace OpenSmash.Launcher
                 if (!ready) return;
             }
             else if (_loadOn) return;
-            if (File.Exists(GameBuildPendingPath))
+            if (!Portable && File.Exists(GameBuildPendingPath))
             {
                 var retry = MessageBox.Show(this,
                     "The game rebuild after the update did not finish. Retry it before starting the game?",
@@ -4700,7 +4759,7 @@ namespace OpenSmash.Launcher
             }
             if (!_built)
             {
-                UiLocale.Message("The game is not built yet. Run the installer first.", "OpenSmash");
+                UiLocale.Message(Portable ? "Game files are missing. Verify the portable installation." : "The game is not built yet. Run the installer first.", "OpenSmash");
                 return;
             }
             string unbuilt = await UnbuiltPluginChoice();
@@ -4726,7 +4785,7 @@ namespace OpenSmash.Launcher
                 return;
             }
 
-            CheckStaleGame();   // (v0.5.5: a game not rebuilt after an update said and reported; LauncherForm.SetupReports.cs)
+            if (!Portable) CheckStaleGame();   // (v0.5.5: a game not rebuilt after an update said and reported; LauncherForm.SetupReports.cs)
             bool shown = false;
             if (_gameProcess != null && !_gameProcess.HasExited)
             {
@@ -4871,6 +4930,11 @@ namespace OpenSmash.Launcher
                         }
                         if (!OpenSmash.Core.YuzuRoomSettings.HasClientLibraries(_repo))
                         {
+                            if (Portable)
+                            {
+                                UiLocale.Message("Room files are missing. Verify the portable installation.", "OpenSmash");
+                                return;
+                            }
                             SetLoad("BUILDING YUZU LIBRARIES", 0.3f);
                             string depsScript = Path.Combine(_repo, "tools", "yuzu_client_deps.py");
                             if (string.IsNullOrEmpty(_pythonExe) || !File.Exists(depsScript))

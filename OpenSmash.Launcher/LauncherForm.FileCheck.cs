@@ -26,6 +26,28 @@ public partial class LauncherForm
         try
         {
             SetLoad("VERIFYING THE GAME FILES", -1);
+            if (Portable)
+            {
+                // The portable manifest, not the source installer list, describes this package.
+                try
+                {
+                    string script = Path.Combine(_repo, "portable", "support.py");
+                    if (!File.Exists(script) || string.IsNullOrEmpty(_pythonExe))
+                    {
+                        UiLocale.Message("Could not start verification. Run Verify Files.bat in the game folder.", "Verify game files");
+                        return;
+                    }
+                    int code = await Task.Run(() => RunPython(new[] { "-B", script, "verify" }, out _));
+                    UiLocale.Message(code == 0 ? "All portable files verified." :
+                        "Verification failed. See portable/verify-result.json for details.", "Verify game files");
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    UiLocale.Message("Could not start verification. Run Verify Files.bat in the game folder.", "Verify game files");
+                }
+                finally { ClearLoad(); }
+                return;
+            }
             List<FileProblem> bad;
             bool listed;
             try

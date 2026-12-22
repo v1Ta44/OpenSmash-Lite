@@ -28,7 +28,7 @@ class PortableTests(unittest.TestCase):
                                      OPENSMASH_REPO="", OPENSMASH_UPDATE=""))
         self.put("portable/update.json", b'{"repo":"","channel":"testing"}')
         self.user = ["save/slot", "config/launcher.ini", "config/display.ini", "config/controllers.ini",
-                     "config/yuzu_client.json", "online_server.txt", "portable/settings/profile",
+                     "config/yuzu_client.json", "config/online_delay.txt", "online_server.txt", "portable/settings/profile",
                      "portable/webview-profile/cookie", "mods/mine/plugin.nro", "dump/shadercache/test.spv",
                      "build/ssbu_game.dll", "build/plugins/training_modpack.dll", update.SHELL]
         for name in self.user:

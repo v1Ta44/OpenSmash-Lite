@@ -30,6 +30,7 @@ namespace OpenSmash.Launcher
             ("controllers.ini", "general", "keyboard_player", "1"),
             ("controllers.ini", "general", "background", "1"),
             ("online_server.txt", "", "", "off"),      // (fresh standalone install)
+            ("online_delay.txt", "", "", "auto"),
             ("online_direct.txt", "", "", "on"),
             ("online_name.txt", "", "", ""),
             ("server_region.txt", "", "", "auto"),     // (runtime/net_region.c: the official lobby that answers soonest)
@@ -38,6 +39,7 @@ namespace OpenSmash.Launcher
         // The values each list offers, as the game's settings menu (Esc) cycles through them.
         public static readonly Dictionary<string, string[]> Choices = new()
         {
+            ["online_delay"] = Enumerable.Range(OpenSmash.Core.OnlineDelay.Auto, OpenSmash.Core.OnlineDelay.Max + 2).Select(OpenSmash.Core.OnlineDelay.Format).ToArray(),
             ["window"] = new[] { "windowed", "borderless", "fullscreen" },
             ["window_size"] = new[] { "1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160" },
             ["pacing"] = new[] { "clock", "vrr", "display" },

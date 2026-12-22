@@ -79,6 +79,60 @@ static class Tests
             var settingsArr = (Array)type.GetField("_settings", flags)!.GetValue(launcher)!;
             object lobbySetting = settingsArr.Cast<object>().Single(s => (string)s.GetType().GetField("Key")!.GetValue(s)! == "lobby");
             Check(((string[])lobbySetting.GetType().GetField("Values")!.GetValue(lobbySetting)!).Contains(OnlineSettings.Yuzu), "Yuzu remains available after settings reload");
+            bool Visible(string key) => (bool)type.GetMethod("SettingVisible", flags)!.Invoke(launcher, new object[] { key })!;
+            string[] Modes() => (string[])lobbySetting.GetType().GetField("Values")!.GetValue(lobbySetting)!;
+            int Index(string key) => Array.FindIndex((Setting[])settingsArr, s => s.Key == key);
+            void Toggle(string group) => type.GetMethod("ActivateHit", flags)!.Invoke(launcher, new object[] { $"set:{Index(group)}:dd" });
+            Check(values["lobby"] == "offline" && Modes().Order().SequenceEqual(new[] { "offline", "yuzu" }), "fresh install starts offline with only offline and Yuzu visible");
+            string[] technical = { "gpu", "renderer", "pacing", "pads", "reports", "telemetry", "setup_reports", "net_ping" };
+            Check(technical.All(key => !Visible(key)) && Visible("remap") && Visible("online_delay"), "advanced rows collapsed, controls and delay visible");
+            Toggle("advanced_online");
+            Check(Modes().Contains("custom") && Modes().Contains("private") && Modes().Contains("auto") && Visible("reports") && !Visible("pads"), "online advanced modes and reports");
+            write.Invoke(launcher, new object[] { "lobby", "auto" });
+            Check(Visible("region"), "region available for advanced official lobby");
+            Toggle("advanced_online");
+            Check(!Visible("region") && Modes().Contains("auto") && values["lobby"] == "auto", "collapse keeps selected legacy lobby");
+            Toggle("advanced_display");
+            Toggle("advanced_pads");
+            Check(Visible("gpu") && Visible("renderer") && Visible("pads") && !Visible("reports"), "independent advanced controls");
+            Toggle("advanced_display");
+            Toggle("advanced_pads");
+            string delayPath = Path.Combine(repo, "config", "online_delay.txt");
+            Check(values["online_delay"] == "auto" && !File.Exists(delayPath), "no delay file on read");
+            var delaySetting = ((Setting[])settingsArr)[Index("online_delay")];
+            Check(delaySetting.Slider && delaySetting.Values.Length == 27 && delaySetting.Values[0] == "auto" && delaySetting.Values[^1] == "25", "slider has Auto and all frame values");
+            type.GetMethod("CycleSetting", flags)!.Invoke(launcher, new object[] { Index("online_delay"), 1 });
+            Check(File.ReadAllText(delayPath).Trim() == "0", "keyboard step from auto to zero");
+            write.Invoke(launcher, new object[] { "online_delay", "25" });
+            Check(OnlineDelay.Read(repo) == 25, "slider writes shared config");
+            File.WriteAllText(delayPath, "8\n");
+            type.GetMethod("PersistSettings", flags)!.Invoke(launcher, null);
+            type.GetMethod("ReloadSettingsIfChanged", flags)!.Invoke(launcher, null);
+            Check(values["online_delay"] == "8" && OnlineDelay.Read(repo) == 8, "game edit survives unrelated save and refreshes launcher");
+            // Drive the rendered hit target, including a drag and a click at Auto.
+            type.GetMethod("GoView", flags)!.Invoke(launcher, new object[] { "settings", true });
+            int onlineTab = Array.FindIndex((SettingTab[])tabs, t => t.Name == "Online");
+            type.GetMethod("ShowSettingsSection", flags)!.Invoke(launcher, new object[] { onlineTab });
+            using (var bitmap = new Bitmap(launcher.Width, launcher.Height))
+                launcher.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+            var hits = (System.Collections.IEnumerable)type.GetField("_hits", flags)!.GetValue(launcher)!;
+            var hit = hits.Cast<object>().Single(h => (string)h.GetType().GetField("Id")!.GetValue(h)! == "slider:online_delay");
+            float Coord(string field) => (float)hit.GetType().GetField(field)!.GetValue(hit)!;
+            int y = (int)(Coord("Y") + Coord("H") / 2);
+            int left = (int)Coord("X") + 2, right = left + (int)Coord("W") - 4;
+            void Mouse(string action, int x) => type.GetMethod(action, flags, new[] { typeof(object), typeof(MouseEventArgs) })!
+                .Invoke(launcher, new object[] { launcher, new MouseEventArgs(MouseButtons.Left, 1, x, y, 0) });
+            Mouse("OnMouseDown", left);
+            Mouse("OnMouseMove", right);
+            Mouse("OnMouseUp", right);
+            Check(OnlineDelay.Read(repo) == 25 && values["volume"] == "100", "drag to maximum does not alter volume");
+            Mouse("OnMouseDown", left);
+            Mouse("OnMouseUp", left);
+            Check(OnlineDelay.Read(repo) == -1, "click restores auto");
+            type.GetMethod("OnKeyDown", flags, new[] { typeof(object), typeof(KeyEventArgs) })!
+                .Invoke(launcher, new object[] { launcher, new KeyEventArgs(Keys.Control | Keys.Right) });
+            Check(OnlineDelay.Read(repo) == 0, "selected slider responds to Ctrl+Right");
+            write.Invoke(launcher, new object[] { "online_delay", "8" });
             var editBox = (TextBox)type.GetField("_settingEdit", flags)!.GetValue(launcher)!;
             var beginEdit = type.GetMethod("BeginEdit", flags)!;
             var commitEdit = type.GetMethod("CommitEdit", flags)!;
@@ -116,8 +170,14 @@ static class Tests
             var playChoices = (string[])playChoicesProp.GetValue(null)!;
             Check(playChoices.Contains("play:yuzu"), "Play page includes Yuzu quick card");
 
-            using (var yuzuDialog = new YuzuRoomForm(new YuzuRoomSettings { Server = "play.example:30000", Nickname = "QuickGuest", Profile = "yuzu" }, withMods: true, scale: 1f))
+            using (var yuzuDialog = new YuzuRoomForm(new YuzuRoomSettings { Server = "play.example:30000", Nickname = "QuickGuest", Profile = "yuzu" }, withMods: true, scale: 1f, initialDelay: OnlineDelay.Read(repo)))
             {
+                var slider = (TrackBar)yuzuDialog.Controls.Find("yuzu-delay", true).Single();
+                Check(slider.Minimum == -1 && slider.Maximum == 25 && slider.Value == 8, "dialog loads current delay");
+                slider.Value = -1;
+                Check(yuzuDialog.Delay == -1 && OnlineDelay.Read(repo) == 8, "dialog edit is staged until confirmation");
+                slider.Value = 25;
+                Check(yuzuDialog.Delay == 25 && yuzuDialog.Controls.Find("yuzu-delay-label", true).Single().Text.Contains("25"), "dialog updates delay label");
                 var hostBox = (TextBox)yuzuDialog.Controls.Find("yuzu-host", true).Single();
                 var portBox = (TextBox)yuzuDialog.Controls.Find("yuzu-port", true).Single();
                 var nickBox = (TextBox)yuzuDialog.Controls.Find("yuzu-nickname", true).Single();
@@ -129,6 +189,10 @@ static class Tests
                       "YuzuRoomForm auto-splits full-width host:port input");
             }
 
+            File.WriteAllText(Path.Combine(repo, "portable-manifest.json"), "{}");
+            using var portable = new LauncherForm(repo, repo, Path.Combine(repo, "build"), preview: true);
+            var portableTabs = (SettingTab[])type.GetField("_settingsTabs", flags)!.GetValue(portable)!;
+            Check(portableTabs.All(t => t.Name != "Storage") && portableTabs.Any(t => t.Name == "Update"), "portable retains update and hides source storage tools");
             launcher.Close();
             Console.WriteLine($"{count} checks passed");
             return 0;

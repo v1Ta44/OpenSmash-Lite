@@ -36,16 +36,22 @@ public partial class LauncherForm
         string pwd;
         bool defer;
         bool withMods;
-        using (var dialog = new YuzuRoomForm(saved, _launchMode == "mods", DeviceDpi / 96f))
+        int initialDelay = OnlineDelay.Read(_repo), delay;
+        using (var dialog = new YuzuRoomForm(saved, _launchMode == "mods", DeviceDpi / 96f, initialDelay))
         {
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            delay = dialog.Delay;
             chosen = dialog.Settings;
             pwd = dialog.Password;
             defer = dialog.DeferConnect;
             withMods = dialog.WithMods;
         }
 
-        try { chosen.Save(_repo, requireServer: false); }
+        try
+        {
+            chosen.Save(_repo, requireServer: false);
+            if (delay != initialDelay) OnlineDelay.Save(_repo, delay);
+        }
         catch (Exception ex) { UiLocale.Message(UiLocale.Text("Could not save the settings.\n\n") + ex.Message, "OpenSmash"); return; }
 
         if (_settingsLoaded)
@@ -55,6 +61,7 @@ public partial class LauncherForm
             _iniValues["yuzu_port"] = string.IsNullOrEmpty(p) ? YuzuRoomSettings.DefaultPort.ToString() : p;
             _iniValues["yuzu_nickname"] = chosen.Nickname;
             _iniValues["yuzu_profile"] = chosen.Profile;
+            _iniValues["online_delay"] = OnlineDelay.Format(OnlineDelay.Read(_repo));
             _settingsStamp = SettingsFilesStamp();
         }
 

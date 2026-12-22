@@ -26,6 +26,9 @@ static class Tests
         Check(UiLocale.Text("New feature without a translation") == "New feature without a translation", "new messages fall back to English");
         Check(UiLocale.Interpolate($"A newer version is on GitHub: {42} new commits.") == "GitHub 上有新版本：42 个新提交。", "translated dynamic placeholders");
         UiLocale.Select("en");
+        Directory.CreateDirectory(Path.Combine(repo, "build"));
+        File.WriteAllText(Path.Combine(repo, "build", "ssbu.exe"), "preview only");
+        File.WriteAllText(Path.Combine(repo, "portable-manifest.json"), "{}");
         using var launcher = new LauncherForm(repo, repo, Path.Combine(repo, "build"), preview: true);
         UiLocale.Attach(launcher);
         var type = typeof(LauncherForm);
@@ -42,6 +45,24 @@ static class Tests
         Check(saved.Contains("ui_language = zh-CN") && saved.Contains("language = ja") && saved.Contains("window = borderless") && saved.Contains("; retained comment"), "UI choice preserves game language and setting values");
         var tabs = (SettingTab[])type.GetField("_settingsTabs", flags)!.GetValue(launcher)!;
         Check(tabs[0].SettingKeys.Contains("ui_language"), "language is available on Display settings");
+        Check(UiLocale.Text("Advanced") == "高级选项" && UiLocale.Text("Input delay") == "联机输入延迟"
+              && YuzuRoomForm.DelayLabel(-1) == "自动" && YuzuRoomForm.DelayLabel(25) == "25 帧", "Chinese advanced section and delay values");
+        using (var room = new YuzuRoomForm(new OpenSmash.Core.YuzuRoomSettings(), false, 1f))
+        {
+            room.StartPosition = FormStartPosition.Manual;
+            room.Location = new Point(-20000, -20000);
+            room.Show(); Application.DoEvents();
+            var slider = (TrackBar)Find(room, "yuzu-delay");
+            slider.Value = 12;
+            Check(Find(room, "yuzu-delay-label").Text.Contains("12 帧") && slider.AccessibleName == "联机输入延迟", "room slider uses current locale");
+            if (args.Length > 0)
+            {
+                Directory.CreateDirectory(args[0]);
+                using var bitmap = new Bitmap(room.Width, room.Height);
+                room.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                bitmap.Save(Path.Combine(args[0], "room-zh-CN.png"));
+            }
+        }
         var settings = (Setting[])type.GetField("_settings", flags)!.GetValue(launcher)!;
         Check(settings.Single(s => s.Key == "window").Values.Contains("borderless"), "display translation does not change stored choices");
         if (args.Length > 0)
@@ -60,6 +81,16 @@ static class Tests
             }
             Render("settings-zh-CN.png", 1280, 720);
             Render("settings-zh-CN-150.png", 1920, 1080);
+            Call("ShowSettingsSection", Array.FindIndex(tabs, t => t.Name == "Online"));
+            Call("WriteSetting", "lobby", "yuzu");
+            Render("online-zh-CN.png", 1280, 720);
+            Call("WriteSetting", "lobby", "offline");
+            Call("GoView", "play", true);
+            Render("play-zh-CN.png", 1280, 720, "play");
+            Call("GoView", "settings", true);
+            Call("ShowSettingsSection", Array.FindIndex(tabs, t => t.Name == "Update"));
+            Render("portable-update-zh-CN.png", 1280, 720);
+            Call("ShowSettingsSection", 0);
             Call("GoView", "home", true);
             Render("home-zh-CN.png", 1280, 720, "home");
             Call("GoView", "settings", true);

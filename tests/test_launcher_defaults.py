@@ -156,6 +156,24 @@ class LauncherDefaultsTests(unittest.TestCase):
         self.assertEqual(int(re.search(r'\.keyboard_slot = (\d+)', init).group(1)) + 1, int(self.table[('controllers.ini', 'keyboard_player')]))
         self.assertEqual(re.search(r'\.background = (\d+)', init).group(1), self.table[('controllers.ini', 'background')])
 
+    def test_online_delay(self):
+        self.assertEqual(self.table[('online_delay.txt', '')], 'auto')
+        runtime = read(RUNTIME / 'hle_online_delay.c')
+        self.assertIn('settings_line_read(config_path(CONFIG_ONLINE_DELAY)', runtime)
+        self.assertIn('return -1;', runtime)
+        self.assertIn('#define DELAY_MAX 25', runtime)
+        core = read(ROOT / 'OpenSmash.Core/OnlineDelay.cs')
+        self.assertIn('Auto = -1, Max = 25', core)
+        self.assertIn('FileName = "online_delay.txt"', core)
+        self.assertIn('d < 0 ? "auto" : v', self.menu_c)
+        self.assertIn('["online_delay"] = Enumerable.Range', read(LAUNCHER / 'SettingDefaults.cs'))
+        import sys
+        sys.path.insert(0, str(ROOT / 'tools'))
+        import recomp
+        wraps = recomp.hle_wraps()
+        self.assertEqual(wraps[0x71016cc940], (16, 'c50efee7642ad370'))
+        self.assertEqual(wraps[0x71016d7730], (16, '7e149cf38a92e47e'))
+
     def test_online_files(self):
         load = self.menu_c[self.menu_c.index('static void net_load(void)'):]
         load = load[:load.index('\n}\n')]

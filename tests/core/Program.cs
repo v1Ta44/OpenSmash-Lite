@@ -803,6 +803,18 @@ static class Program
             try
             {
                 Directory.CreateDirectory(yzRepo);
+                string delayPath = Path.Combine(yzRepo, "config", OnlineDelay.FileName);
+                Check(OnlineDelay.Read(yzRepo) == -1 && !File.Exists(delayPath), "delay: missing is auto without writing");
+                File.WriteAllText(Path.Combine(yzRepo, OnlineDelay.FileName), "# keep\n  4\n");
+                Check(OnlineDelay.Read(yzRepo) == 4, "delay: legacy value before migration");
+                for (int frames = -1; frames <= 25; frames++)
+                {
+                    OnlineDelay.Save(yzRepo, frames);
+                    Check(OnlineDelay.Read(yzRepo) == frames && File.ReadAllLines(delayPath).SequenceEqual(
+                        new[] { "# keep", frames < 0 ? "auto" : frames.ToString() }), "delay: round trip " + frames);
+                }
+                Check(OnlineDelay.Parse("26") == 25 && OnlineDelay.Parse("999999999999") == 25
+                      && OnlineDelay.Parse("7x") == -1 && OnlineDelay.Parse("-2") == -1, "delay: invalid and out-of-range values");
                 var yz = new YuzuRoomSettings { Server = "room.example:24872", Nickname = "TestGuest" };
                 Check(yz.Validate() == null, "yuzu: valid settings");
                 Check(yz.Validate(new string('密', 43)) != null && yz.Validate("a\0b") != null, "yuzu: invalid passwords rejected");
