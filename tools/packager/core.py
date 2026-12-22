@@ -776,7 +776,7 @@ def make_plan(options: Options) -> Plan:
         add(plan, source / name, name)
     add(plan, options.launcher, updates.LAUNCHER)
     generated(plan, updates.CATALOG, json.dumps({'schema': 1, 'version': options.version, 'dlls': {}}))
-    generated(plan, 'portable/update.json', json.dumps({'repo': options.repo, 'channel': options.channel}))
+    generated(plan, 'portable/update.json', json.dumps(dict(repo=options.repo, channel=options.channel, **({'sources': updates.default_sources(), 'require_signature': True} if options.repo == updates.DEFAULT_REPO else {}))))
     add(plan, payload_root() / 'portable_update.py', 'portable/update.py')
     # External developer headers are bundled only when native mod compilation is requested.
     if options.toolchain:
@@ -832,7 +832,7 @@ def compile_launcher(log=print) -> Path:
     base = payload_root()
     prebuilt = split.ROOT / 'build/lite-bootstrap/PortableLauncher.exe'
     source = base / 'native/PortableLauncher.cs'
-    if prebuilt.is_file() and (not source.exists() or prebuilt.stat().st_mtime_ns >= source.stat().st_mtime_ns):
+    if prebuilt.is_file() and source.exists() and prebuilt.stat().st_mtime_ns >= max(source.stat().st_mtime_ns, (base / "portable_update.py").stat().st_mtime_ns):
         return prebuilt
     csc = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     if not csc.is_file():
@@ -843,7 +843,7 @@ def compile_launcher(log=print) -> Path:
     ico = split.ROOT / 'media/opensmash.ico'
     if ico.is_file():
         cmd.append('/win32icon:' + str(ico))
-    cmd.extend(['/out:' + str(prebuilt), str(source)])
+    cmd.extend(['/resource:' + str(base / 'portable_update.py') + ',OpenSmash.portable_update.py', '/out:' + str(prebuilt), str(source)])
     run = subprocess.run(cmd, capture_output=True, text=True)
     if run.returncode:
         raise PackError('Portable launcher compilation failed: ' + run.stdout + run.stderr)

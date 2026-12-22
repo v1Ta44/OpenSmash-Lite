@@ -18,6 +18,7 @@
     <!-- the accounts service (Supabase URL and its publishable key): empty in the repository, filled by the release
          workflow from the repository's variables (tools/release/make_release.py); OPENSMASH_SUPABASE_URL/_KEY or
          config/account_service.json override it -->
+    <EmbeddedResource Include="..\tools\packager\portable_update.py" LogicalName="OpenSmash.Core.portable_update.py" />
     <EmbeddedResource Include="account_service.json" LogicalName="OpenSmash.Core.account_service.json" />
   </ItemGroup>
 </Project>

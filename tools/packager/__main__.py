@@ -24,6 +24,8 @@ def main():
     public.add_argument("--plugin-digest", action="append", default=[], choices=sorted(core.updates.PLUGINS),
                         help="pin a locally rebuilt preset DLL by digest only (repeatable)")
     public.add_argument("--bootstrap", action="store_true", help="include a separate bootstrap asset")
+    public.add_argument("--sign", action="store_true", help="sign the manifest with the local DPAPI release key")
+    public.add_argument("--migration", action="store_true", help="include the one-time offline updater migration executable")
     private.add_argument("--repo", default="")
     private.add_argument("--plan", action="store_true")
     private.add_argument("--no-toolchain", action="store_true")
@@ -44,7 +46,7 @@ def main():
     if args.command == "release":
         folder = args.out or split.ROOT / "dist/releases" / args.version
         print(release.export(folder, args.runtime.resolve(), args.launcher.resolve(),
-                             args.version, args.channel, args.bootstrap, args.plugin_digest))
+                             args.version, args.channel, args.bootstrap, args.plugin_digest, args.sign, args.migration))
         return
     folder = args.out or split.ROOT / "dist/private" / ("Lite-" + args.version)
     opts = core.Options(split.ROOT, folder, args.python_home, args.site_packages, args.webview,

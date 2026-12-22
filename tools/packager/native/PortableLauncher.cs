@@ -48,10 +48,10 @@ static class PortableLauncher
         return sb.ToString();
     }
 
-    static int Support(string command, bool update = false, Action<string> onStderrLine = null)
+    static int Support(string command, bool update = false, Action<string> onStderrLine = null, string script = null)
     {
         var info = new ProcessStartInfo(FileAt(@"deps\python\python.exe"),
-             "-B " + Quote(FileAt(update ? @"portable\update.py" : @"portable\support.py")) + " " + command);
+             "-B " + Quote(script ?? FileAt(update ? @"portable\update.py" : @"portable\support.py")) + " " + command);
         info.WorkingDirectory = Root;
         info.UseShellExecute = false;
         info.CreateNoWindow = true;
@@ -84,6 +84,26 @@ static class PortableLauncher
             if (process.ExitCode != 0) throw new Exception(combined);
             return process.ExitCode;
         }
+    }
+
+    static void MigrateUpdater(bool installShell)
+    {
+        string temp = Path.Combine(Path.GetTempPath(), "OpenSmash-migrate-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            string script = Path.Combine(temp, "update.py");
+            using (var resource = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("OpenSmash.portable_update.py"))
+            using (var output = File.Create(script))
+            {
+                if (resource == null) throw new Exception("Missing embedded Lite updater.");
+                resource.CopyTo(output);
+            }
+            string command = "migrate --root " + Quote(Root);
+            if (installShell) command += " --bootstrap " + Quote(System.Reflection.Assembly.GetExecutingAssembly().Location);
+            Support(command, true, null, script);
+        }
+        finally { try { Directory.Delete(temp, true); } catch { } }
     }
 
     static void RunPrepareWithSplash()
@@ -202,6 +222,9 @@ static class PortableLauncher
     [STAThread]
     static int Main(string[] args)
     {
+        bool migration = Array.IndexOf(args, "--migrate") >= 0 ||
+            Path.GetFileNameWithoutExtension(System.Reflection.Assembly.GetExecutingAssembly().Location).StartsWith("OpenSmash-Migrate", StringComparison.OrdinalIgnoreCase);
+        if (migration) args = new[] { "--lite-update" };
         bool check = Array.IndexOf(args, "--check") >= 0;
         bool cli = Array.IndexOf(args, "--lite-update") >= 0 || Array.IndexOf(args, "--lite-check") >= 0;
         bool quiet = check || cli;
@@ -220,6 +243,7 @@ static class PortableLauncher
             Environment.SetEnvironmentVariable("OPENSMASH_SETTINGS_DIR", FileAt(@"portable\settings"));
             Environment.SetEnvironmentVariable("OPENSMASH_PORTABLE", "1");
             Environment.SetEnvironmentVariable("OPENSMASH_ALLOW_MOD_RELINK", null);
+            MigrateUpdater(migration);
             if (File.Exists(FileAt(@"portable\updates\pending.json"))) Support("apply", true);
             if (check) { Support("check"); return 0; }
             if (cli) Support("prepare --no-seed");
@@ -271,7 +295,7 @@ static class PortableLauncher
         catch (Exception error)
         {
             try { File.WriteAllText(FileAt(@"portable\bootstrap-error.log"), error.ToString(), Utf8); } catch { }
-            if (!quiet) MessageBox.Show("启动失败，请查看 portable\\bootstrap-error.log。\n\n" + error.Message, "OpenSmash Portable", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!quiet || migration) MessageBox.Show("启动失败，请查看 portable\\bootstrap-error.log。\n\n" + error.Message, "OpenSmash Portable", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }

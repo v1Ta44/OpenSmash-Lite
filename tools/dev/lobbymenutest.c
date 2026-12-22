@@ -82,6 +82,7 @@ void rt_upnp_remove(void) {}
 SHORT GetAsyncKeyState(int vk) { (void)vk; return 0; }   /* (no keys held: the window's) */
 #endif
 #ifdef TEST_ROOM_DELAY
+int game_fight_on(void) { return 0; }
 /* Only the guest originals and unrelated services are stubs. Exercise both
  * production wrappers, including the delay seen by the original game step. */
 #include "../../runtime/net_results.h"

@@ -263,7 +263,7 @@ namespace OpenSmash.Core
                     int last = file.Read(bytes, 0, bytes.Length);
                     text += "\n" + Encoding.UTF8.GetString(bytes, 0, last);
                 }
-                foreach (string line in text.Split('\n').Reverse())
+                foreach (string line in Enumerable.Reverse(text.Split('\n')))
                     if (ConnectionError(line.TrimEnd('\r')) is string reason) return reason;
             }
             catch (IOException) { }

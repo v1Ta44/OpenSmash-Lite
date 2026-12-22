@@ -1,5 +1,6 @@
 """Lite update protocol. Shipped as portable/update.py. No installer, extraction or shell commands."""
 import argparse
+import base64
 import contextlib
 import hashlib
 import io
@@ -30,6 +31,31 @@ PLUGINS = {"nro_hook", "param_hook", "arcropolis", "one_slot_eff", "smashline",
 GROUPS = ("runtime", "launcher", "presets", "bootstrap")
 LIMIT = 192 << 20
 CHANNELS = ("stable", "testing")
+UPDATER_VERSION = "2.1.0"
+DEFAULT_REPO = "v1Ta44/OpenSmash-Lite"
+GITEE_REPO = "vitas233/OpenSmash-Lite"
+SIGNATURE = MANIFEST + ".sig"
+PUBLIC_KEY = '-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA0f+8WLCeAhaGKr9PVrd0\nsr+bvE8FBeVsSwUkE+B+KVndioOKB0tpbKYKhmkkm22bne/ACHwUdOvsimzHf6zS\nuSkLf6pzbzWplIfzEcMB2y3uZRuKSVu+LM0e4+4zb28QmD5sBMeZH37w8nemdlBn\nUeSk6k3jTCW6qQV0G0H7BTZ73TVhtfSqmT9RJSOBzWvXZU+qvbSNP8LDsnk5ssHg\nCc21TqDs55fpTJDqD/m4lPKIRSRWZqjorCsnL6hUoh3qowQzccWSG96TBZfs/tYb\n9EAGO16NVWlI+1ZNEWpUQnQeg/TiMe59qgchzANyaRoUk9M0yTDHpTdRnNJSjtCY\nNXtrXlg1vncL3iY9PLmqcV1Vzk7Q4tI60tSZf1YYpWqojdqZCUiqqJbefXSz0zJK\n/KcJcs4pr7PJa0B9lCljWq/XrvliHOqqMy166Fc64UNsq7orR3KelNT6apJL+B0s\ngiqdCJi1oGhetk45At+zbPeDXPtwZISVp5WYT53Ygi6hAgMBAAE=\n-----END PUBLIC KEY-----'
+
+
+def default_sources():
+    return [{"provider": "gitee", "repo": GITEE_REPO},
+            {"provider": "github", "repo": DEFAULT_REPO}]
+
+
+def signed_manifest(raw, signature=None, required=False):
+    if required or signature is not None:
+        from Cryptodome.Hash import SHA256
+        from Cryptodome.PublicKey import RSA
+        from Cryptodome.Signature import pkcs1_15
+        if not PUBLIC_KEY or not signature:
+            raise ValueError("Missing release signature")
+        try:
+            pkcs1_15.new(RSA.import_key(PUBLIC_KEY)).verify(
+                SHA256.new(raw), base64.b64decode(signature, validate=True))
+        except (ValueError, TypeError) as error:
+            raise ValueError("Invalid release signature") from error
+    return validate(json.loads(raw))
 
 
 def repo_name(value):
@@ -177,15 +203,24 @@ def write(path, value):
 
 
 def download(url, limit):
+    class Redirects(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, request, fp, code, message, headers, target):
+            origin = urllib.parse.urlsplit(request.full_url).hostname
+            dest = urllib.parse.urlsplit(target)
+            domains = ({"gitee.com", "foruda.gitee.com"} if origin in {"gitee.com", "foruda.gitee.com"} else
+                       {"api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"})
+            if dest.scheme != "https" or dest.hostname not in domains or dest.username or dest.password or dest.port not in (None, 443):
+                raise ValueError("Untrusted release redirect")
+            return super().redirect_request(request, fp, code, message, headers, target)
     req = urllib.request.Request(url, headers={"User-Agent": "OpenSmash-Lite"})
-    with urllib.request.urlopen(req, timeout=45) as reply:
+    with urllib.request.build_opener(Redirects()).open(req, timeout=45) as reply:
         data = reply.read(limit + 1)
     if len(data) > limit:
         raise ValueError("Oversize download")
     return data
 
 
-def _latest_from_atom(repo, channel):
+def _latest_from_atom(repo, channel, required=False):
     """Fallback when api.github.com hits anonymous 403/429 rate limits."""
     tag_prefix = f"https://github.com/{repo}/releases/tag/"
     dl_base = f"https://github.com/{repo}/releases/download/"
@@ -200,6 +235,9 @@ def _latest_from_atom(repo, channel):
         tag = urllib.parse.unquote(href[len(tag_prefix):])
         if not tag or any(bad in tag for bad in ("/", "\\", "..", "?", "#")) or any(ch.isspace() for ch in tag):
             continue
+        number = tag.removeprefix("v")
+        if best and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", number) and version(number) <= version(best[0]["version"]):
+            continue
         prefix = dl_base + urllib.parse.quote(tag, safe=".-_+") + "/"
         try:
             raw_manifest = download(prefix + MANIFEST, 2 << 20)
@@ -207,7 +245,7 @@ def _latest_from_atom(repo, channel):
             if err.code == 404:
                 continue
             raise
-        m = validate(json.loads(raw_manifest))
+        m = signed_manifest(raw_manifest, download(prefix + SIGNATURE, 16384) if required else None, required)
         if m["channel"] != channel:
             continue
         def get(name, prefix=prefix):
@@ -222,11 +260,48 @@ def _latest_from_atom(repo, channel):
     return best or (None, None)
 
 
+def source_latest(source, channel, required=False):
+    provider, repo = source["provider"], repo_name(source["repo"])
+    if provider not in ("github", "gitee"):
+        raise ValueError("Unknown update provider")
+    host = "github.com" if provider == "github" else "gitee.com"
+    api = (f"https://api.github.com/repos/{repo}/releases?per_page=30" if provider == "github" else
+           f"https://gitee.com/api/v5/repos/{repo}/releases?per_page=30&direction=desc")
+    try:
+        releases = json.loads(download(api, 4 << 20))
+    except urllib.error.HTTPError as error:
+        if provider == "github" and error.code in (403, 429):
+            return _latest_from_atom(repo, channel, required)
+        raise
+    best = None
+    for rel in releases:
+        if rel.get("draft", False) or (channel == "stable" and rel.get("prerelease", False)):
+            continue
+        tag = rel.get("tag_name", "").removeprefix("v")
+        if best and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", tag) and version(tag) <= version(best[0]["version"]):
+            continue
+        urls = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+        if MANIFEST not in urls:
+            continue
+        def get(name, urls=urls):
+            url = urls[name]
+            if not url.lower().startswith(f"https://{host}/{repo}/releases/download/".lower()):
+                raise ValueError("Unexpected release asset origin")
+            return download(url, (2 << 20) if name in (MANIFEST, SIGNATURE) else LIMIT)
+        raw = get(MANIFEST)
+        signature = get(SIGNATURE) if required or SIGNATURE in urls else None
+        m = signed_manifest(raw, signature, required)
+        if m["channel"] == channel and (best is None or version(m["version"]) > version(best[0]["version"])):
+            best = m, get
+    return best or (None, None)
+
+
 def latest(root):
     config = read(path_at(root, "portable/update.json"))
     channel = config["channel"]
     if channel not in CHANNELS:
         raise ValueError("Unknown Lite channel")
+    required = config.get("require_signature", False)
     local = os.getenv("OPENSMASH_RELEASE_DIR", "").strip()
     if local:
         folder = Path(local).resolve(strict=True)
@@ -235,36 +310,47 @@ def latest(root):
             if file.stat().st_size > LIMIT:
                 raise ValueError("Oversize file")
             return file.read_bytes()
-        m = validate(json.loads(get(MANIFEST)))
+        signature = get(SIGNATURE) if required or (folder / SIGNATURE).exists() else None
+        m = signed_manifest(get(MANIFEST), signature, required)
         if m["channel"] != channel:
             raise ValueError("Wrong local release channel")
         return m, get
-    repo = os.getenv("OPENSMASH_REPO", "").strip() or config.get("repo")
-    if not repo:
-        return None, None
-    repo = repo_name(repo)
-    try:
-        releases = json.loads(download(f"https://api.github.com/repos/{repo}/releases?per_page=30", 4 << 20))
-    except urllib.error.HTTPError as err:
-        if err.code in (403, 429):
-            return _latest_from_atom(repo, channel)
-        raise
-    best = None
-    for rel in releases:
-        if rel["draft"] or (channel == "stable" and rel["prerelease"]):
+    override = os.getenv("OPENSMASH_REPO", "").strip()
+    sources = ([{"provider": "github", "repo": override}] if override else config.get("sources"))
+    if sources is None:
+        repo = config.get("repo")
+        sources = [{"provider": "github", "repo": repo}] if repo else []
+    if not isinstance(sources, list) or len(sources) > 8:
+        raise ValueError("Invalid update sources")
+    failures = []
+    for index, source in enumerate(sources):
+        try:
+            m, primary = source_latest(source, channel, required)
+            if not m:
+                continue
+        except (OSError, urllib.error.URLError) as error:
+            failures.append(str(error))
             continue
-        urls = {a["name"]: a["browser_download_url"] for a in rel["assets"]}
-        if MANIFEST not in urls:
-            continue
-        def get(name, urls=urls):
-            url = urls[name]
-            if not url.lower().startswith(f"https://github.com/{repo}/releases/download/".lower()):
-                raise ValueError("Unexpected GitHub asset origin")
-            return download(url, (2 << 20) if name == MANIFEST else LIMIT)
-        m = validate(json.loads(get(MANIFEST)))
-        if m["channel"] == channel and (best is None or version(m["version"]) > version(best[0]["version"])):
-            best = m, get
-    return best or (None, None)
+        # Keep an immutable identity even when stage narrows the pending asset groups.
+        identity = json.dumps(m, sort_keys=True)
+        def get(name, primary=primary, source_index=index, identity=identity):
+            try:
+                return primary(name)
+            except (OSError, urllib.error.URLError) as first:
+                for other_index, mirror in enumerate(sources):
+                    if other_index == source_index:
+                        continue
+                    try:
+                        candidate, fetch = source_latest(mirror, channel, required)
+                        if candidate and json.dumps(candidate, sort_keys=True) == identity:
+                            return fetch(name)
+                    except (OSError, urllib.error.URLError):
+                        continue
+                raise OSError("All matching asset mirrors failed") from first
+        return m, get
+    if failures:
+        raise OSError("No update source reachable: " + " | ".join(failures))
+    return None, None
 
 
 def managed(root, m, installed):
@@ -297,6 +383,12 @@ def stage(root, work, check):
     if not changed:
         return "Up to date"
     if not check:
+        if read(path_at(root, "portable/update.json")).get("require_signature", False):
+            raw, signature = get(MANIFEST), get(SIGNATURE)
+            if signed_manifest(raw, signature, True) != m:
+                raise ValueError("Release changed while staging")
+            (work / "verified-manifest.json").write_bytes(raw)
+            (work / "verified-manifest.sig").write_bytes(signature)
         m["assets"] = changed
         for asset in changed.values():
             raw = get(asset["file"])
@@ -336,6 +428,12 @@ def apply(root, work, test=probe):
     if not pending.exists():
         return "No pending update"
     m = validate(read(pending))
+    if read(path_at(root, "portable/update.json")).get("require_signature", False):
+        authenticated = signed_manifest((work / "verified-manifest.json").read_bytes(),
+                                        (work / "verified-manifest.sig").read_bytes(), True)
+        if (any(m[k] != authenticated[k] for k in m if k != "assets") or
+                any(a != authenticated["assets"].get(k) for k, a in m["assets"].items())):
+            raise ValueError("Pending update differs from signed release")
     installed = read(manifest)
     if version(m["version"]) <= version(installed["version"]):
         raise ValueError("Stale pending update")
@@ -408,14 +506,106 @@ def locked(work):
         yield
 
 
+def migrate(root, source, bootstrap=None):
+    """Install the updater carried by an authenticated launcher, with a separate rollback journal."""
+    work = path_at(root, "portable/updates")
+    work.mkdir(exist_ok=True)
+    area = path_at(root, "portable/updates/migration")
+    area.mkdir(exist_ok=True)
+    journal = area / "journal.json"
+    allowed = {"portable/update.py", "portable/update.json", LOCAL, SHELL}
+
+    def restore():
+        transaction = read(journal)
+        for name in transaction:
+            if name not in allowed:
+                raise ValueError("Invalid migration recovery path")
+            dest = path_at(root, name)
+            backup = path_at(area, name + ".old")
+            if not backup.is_file():
+                raise ValueError("Missing migration backup")
+            # Keep backups available throughout an interrupted recovery.
+            new = path_at(area, name + ".restore")
+            shutil.copy2(backup, new)
+            if name == SHELL and dest.exists():
+                os.replace(dest, work / f"running-migration-{os.getpid()}.exe")
+            os.replace(new, dest)
+        journal.unlink()
+
+    if journal.exists():
+        restore()
+    installed = read(path_at(root, LOCAL))
+    if installed.get("schema") != 1 or version(installed["version"]) < (2, 0, 4):
+        raise ValueError("Migration requires Lite 2.0.4 or newer")
+    records = {f["path"]: f for f in installed["files"]}
+    current = path_at(root, "portable/update.py").read_bytes()
+    current_record = records.get("portable/update.py", {})
+    if current_record.get("mutable") or sha(current) != current_record.get("sha256"):
+        raise ValueError("Modified migration baseline: portable/update.py")
+    previous = re.search(rb'^UPDATER_VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"\r?$', current, re.MULTILINE)
+    if previous and version(previous[1].decode()) > version(UPDATER_VERSION):
+        return "Newer updater already installed"
+    config = read(path_at(root, "portable/update.json"))
+    if config.get("repo") not in (None, "", DEFAULT_REPO):
+        raise ValueError("Custom update repository requires an explicit migration configuration")
+    config.update(repo=DEFAULT_REPO, sources=default_sources(), require_signature=True)
+    payloads = {"portable/update.py": source,
+                "portable/update.json": json.dumps(config, ensure_ascii=False, indent=2).encode("utf-8")}
+    if bootstrap is not None:
+        if not bootstrap.startswith(b"MZ") or len(bootstrap) > 32 << 20:
+            raise ValueError("Invalid migration bootstrap")
+        payloads[SHELL] = bootstrap
+    changes = {}
+    for name, payload in payloads.items():
+        dest = path_at(root, name)
+        if name not in records or not dest.is_file():
+            raise ValueError("Missing migration baseline: " + name)
+        old = dest.read_bytes()
+        if old == payload:
+            continue
+        if name != "portable/update.json" and (records[name].get("mutable") or sha(old) != records[name]["sha256"]):
+            raise ValueError("Modified migration baseline: " + name)
+        changes[name] = payload
+        records[name].update(bytes=len(payload), sha256=sha(payload))
+    if not changes:
+        return "Updater migration already installed"
+    if (work / "pending.json").exists() or (work / "rollback.json").exists():
+        raise ValueError("Finish or recover the pending update before migrating")
+    changes[LOCAL] = json.dumps(installed, ensure_ascii=False, indent=2).encode("utf-8")
+    for name, payload in changes.items():
+        backup = path_at(area, name + ".old")
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path_at(root, name), backup)
+        path_at(area, name + ".new").write_bytes(payload)
+    write(journal, list(changes))
+    try:
+        for name in changes:
+            dest = path_at(root, name)
+            if name == SHELL:
+                os.replace(dest, work / f"running-migration-{os.getpid()}.exe")
+            os.replace(path_at(area, name + ".new"), dest)
+    except BaseException:
+        restore()
+        raise
+    journal.unlink()
+    return "Updater migrated to Gitee with GitHub fallback"
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("check", "stage", "apply"))
+    parser.add_argument("action", choices=("check", "stage", "apply", "migrate"))
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--bootstrap", type=Path)
     args = parser.parse_args()
-    root = Path(__file__).resolve().parents[1]
+    if args.root and args.action != "migrate":
+        parser.error("--root is only supported for migration")
+    root = args.root.resolve(strict=True) if args.root else Path(__file__).resolve().parents[1]
     work = path_at(root, "portable/updates")
     work.mkdir(exist_ok=True)
     with locked(work):
+        if args.action == "migrate":
+            print(migrate(root, Path(__file__).read_bytes(), args.bootstrap.read_bytes() if args.bootstrap else None))
+            return
         if args.action == "apply":
             try:
                 print(apply(root, work))

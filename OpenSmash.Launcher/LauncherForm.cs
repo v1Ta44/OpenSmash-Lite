@@ -887,7 +887,7 @@ namespace OpenSmash.Launcher
             _updateChecking = true;
             _updateCheckUnavailable = false;
             _updateState = "checking";
-            _updateMessage = "Checking GitHub for a newer version\u2026";
+            _updateMessage = "Checking update sources for a newer version\u2026";
             _updateDetail = "";
             Invalidate();
             try

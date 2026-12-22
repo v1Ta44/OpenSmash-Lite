@@ -1,5 +1,7 @@
 # OpenSmash Lite 的 Windows 便携测试包
 
+2.1.0 起的 Gitee / GitHub 双源、签名发布和 2.0.4–2.0.8 迁移流程见 [迁移说明](../../docs/LITE-UPDATE-MIGRATION.md)。官方发布使用 `--bootstrap --sign --migration`，两站点上传同一组审计通过的文件。
+
 从 Lite 仓库根目录运行以下 PowerShell 命令。完整包仅限有权使用本地内容的环境。**公开发布只选择 `dist/releases/<版本>/` 中通过审计的文件**。不要上传整个 dist、build、private、工作缓存、插件缓存或完整包 ZIP。
 
 ## 本地构建

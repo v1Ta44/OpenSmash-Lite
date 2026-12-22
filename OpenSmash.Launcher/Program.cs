@@ -17,6 +17,18 @@ namespace OpenSmash.Launcher
         [STAThread]
         static void Main(string[] args)
         {
+            try
+            {
+                if (File.Exists(Path.Combine(AppContext.BaseDirectory, "portable-manifest.json")))
+                    OpenSmash.Core.PortableUpdate.EnsureUpdaterAsync(AppContext.BaseDirectory).GetAwaiter().GetResult();
+            }
+            catch (Exception e)
+            {
+                OpenSmash.Core.Updater.Log(AppContext.BaseDirectory, "Updater migration: " + e.Message);
+                MessageBox.Show("更新器迁移未完成，请关闭游戏后重试。详情见 build/launcher_update.log。", "OpenSmash Lite");
+                Environment.ExitCode = 1;
+                return;
+            }
             if (args.Contains("--lite-update") || args.Contains("--lite-check"))
             {
                 try

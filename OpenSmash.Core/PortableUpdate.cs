@@ -15,10 +15,38 @@ namespace OpenSmash.Core
             File.Exists(Path.Combine(root, "portable", "update.json")) ||
             string.Equals(Path.GetFileName(Updater.ExePath), "OpenSmash.Launcher.exe", StringComparison.OrdinalIgnoreCase);
 
+        public static async Task EnsureUpdaterAsync(string root)
+        {
+            if (!File.Exists(Path.Combine(root, "portable-manifest.json"))) return;
+            string temp = Path.Combine(Path.GetTempPath(), "OpenSmash-migrate-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            try
+            {
+                string script = Path.Combine(temp, "update.py");
+                using (var resource = typeof(PortableUpdate).Assembly.GetManifestResourceStream("OpenSmash.Core.portable_update.py")
+                       ?? throw new IOException("Missing embedded Lite updater."))
+                using (var output = File.Create(script)) await resource.CopyToAsync(output).ConfigureAwait(false);
+                var start = new ProcessStartInfo(Path.Combine(root, "deps", "python", "python.exe"))
+                {
+                    WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                foreach (var arg in new[] { "-B", script, "migrate", "--root", root }) start.ArgumentList.Add(arg);
+                using var process = Process.Start(start) ?? throw new IOException("Could not start updater migration.");
+                var stdout = process.StandardOutput.ReadToEndAsync();
+                var stderr = process.StandardError.ReadToEndAsync();
+                await process.WaitForExitAsync().ConfigureAwait(false);
+                Updater.Log(root, (await stdout).Trim());
+                if (process.ExitCode != 0) throw new IOException((await stderr).Trim());
+            }
+            finally { try { Directory.Delete(temp, true); } catch { } }
+        }
+
         public static async Task<string> RunAsync(string root, bool stage)
         {
             if (!IsPortable(root)) throw new InvalidOperationException("No portable installation.");
             if (Updater.Off) return "Updates disabled";
+            await EnsureUpdaterAsync(root).ConfigureAwait(false);
             var start = new ProcessStartInfo(Path.Combine(root, "deps", "python", "python.exe"))
             {
                 WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,

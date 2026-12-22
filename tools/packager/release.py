@@ -87,6 +87,19 @@ def sums(folder):
 def audit(folder):
     manifest = protocol.validate(protocol.read(folder / protocol.MANIFEST))
     expected = {protocol.MANIFEST, "SHA256SUMS", *(a["file"] for a in manifest["assets"].values())}
+    signature = folder / protocol.SIGNATURE
+    if signature.exists():
+        protocol.signed_manifest((folder / protocol.MANIFEST).read_bytes(), signature.read_bytes(), True)
+        expected.add(protocol.SIGNATURE)
+    helper = folder / f"OpenSmash-Migrate-{manifest['version']}.exe"
+    if helper.exists():
+        bootstrap = manifest["assets"].get("bootstrap")
+        if not signature.exists() or not bootstrap:
+            raise ValueError("Migration helper requires a signed bootstrap release")
+        payload = dict(protocol.unpack(bootstrap, (folder / bootstrap["file"]).read_bytes()))[protocol.SHELL]
+        if helper.read_bytes() != payload:
+            raise ValueError("Migration helper differs from authenticated bootstrap")
+        expected.add(helper.name)
     if {p.name for p in folder.iterdir()} != expected or any(p.resolve() != p.absolute() for p in folder.iterdir()):
         raise ValueError("Unexpected files in public output")
     if sums(folder) != (folder / "SHA256SUMS").read_text():
@@ -97,11 +110,13 @@ def audit(folder):
     return manifest
 
 
-def export(folder, runtime, launcher, version, channel, shell=False, plugins=()):
+def export(folder, runtime, launcher, version, channel, shell=False, plugins=(), signed=False, migration=False):
     folder = folder.resolve()
     if folder.exists() or not folder.is_relative_to(ROOT / "dist/releases"):
         raise ValueError("Use a fresh folder under dist/releases/")
     protocol.version(version)
+    if migration and (not signed or not shell):
+        raise ValueError("Migration releases require --sign and --bootstrap")
     # Check the actual linker inputs too. Loading the DLL proves ABI, not provenance.
     rsp = (runtime / "ssbu.exe.rsp").read_text(encoding="utf-8-sig").splitlines()
     objects = [Path(line.strip('"')).resolve() for line in rsp]
@@ -154,6 +169,11 @@ def export(folder, runtime, launcher, version, channel, shell=False, plugins=())
                     members.append(dict(path=name, **record(data)))
             assets[kind] = dict(file=archive.name, files=members, **record(archive.read_bytes()))
         protocol.write(target / protocol.MANIFEST, manifest)
+        if signed:
+            from .signing import sign
+            (target / protocol.SIGNATURE).write_bytes(sign((target / protocol.MANIFEST).read_bytes()))
+        if migration:
+            (target / f"OpenSmash-Migrate-{version}.exe").write_bytes(files[protocol.SHELL].read_bytes())
         (target / "SHA256SUMS").write_text(sums(target), encoding="ascii")
         audit(target)
         target.rename(folder)
