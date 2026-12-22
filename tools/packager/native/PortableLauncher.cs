@@ -246,7 +246,7 @@ static class PortableLauncher
             MigrateUpdater(migration);
             if (File.Exists(FileAt(@"portable\updates\pending.json"))) Support("apply", true);
             if (check) { Support("check"); return 0; }
-            if (cli) Support("prepare --no-seed");
+            if (cli && File.ReadAllText(FileAt(@"portable\support.py"), Utf8).Contains("--no-seed")) Support("prepare --no-seed");
             else if (!quiet && File.Exists(FileAt(@"dump\shadercache\seed.tar.zst"))) RunPrepareWithSplash();
             else Support("prepare");
             if (Array.IndexOf(args, "--offline") >= 0)
