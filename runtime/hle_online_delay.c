@@ -280,6 +280,16 @@ static int penalty_session_state(void) {   /* (the online session's state; 2 whi
     u64 g = ld64(PENALTY_MGR), x = g ? ld64(g + 8) : 0, ss = x ? ld64(x + 0x88) : 0;
     return ss ? (int)ld32(ss + 0x74) : -2;
 }
+/* Read on the game thread. The transport can stay connected while the
+ * player trains offline. Only an actual gathering or a live Online fight
+ * counts, never the last melee mode or the peer history by itself. */
+int online_room_now(void) {
+    if (penalty_session_state() == 2) return 1;
+    int game_fight_on(void);
+    if (!online_gn_match_now() || !game_fight_on()) return 0;
+    u8 mode = ld8(0x71052C51B0ull);
+    return mode == 14 || mode == 20;
+}
 static u64 penalty_match_k6;   /* (the time of the kind 6 record this online session added: penalty_settle replaces only it) */
 void online_penalty_watch(const char *where) {
     int on = penalty_log_on();

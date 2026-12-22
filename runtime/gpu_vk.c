@@ -1204,8 +1204,8 @@ static VkPresentModeKHR wanted_mode(void) {
     if (tearfree < 0) {
         const char *e = getenv("SSBU_VK_TEARFREE");
         tearfree = e && (*e == '1' || *e == '2');
-        fprintf(stderr, "[vulkan] SSBU_VK_TEARFREE=%s (1: mailbox or FIFO, 0: allow immediate)\n",
-                tearfree ? "on" : "off");
+        fprintf(stderr, "[vulkan] SSBU_VK_TEARFREE=%s (unset: session policy, 1/2: prefer mailbox or FIFO, 0: allow immediate)\n",
+                tearfree ? (*e == '2' ? "2" : "1") : e && *e == '0' ? "0" : "unset");
     }
     if (!tearfree && have_immediate && display_fast_present()) return VK_PRESENT_MODE_IMMEDIATE_KHR;
     if (have_mailbox) return VK_PRESENT_MODE_MAILBOX_KHR;   /* clock / display pacing: the newest frame at the next refresh */
@@ -1287,7 +1287,8 @@ static int make_swapchain(void) {
     swap_h = ext.height;
     static u32 told_w, told_h;
     static VkPresentModeKHR told_mode = (VkPresentModeKHR)-1;
-    if (told_w != swap_w || told_h != swap_h || told_mode != present_mode) {
+    /* Latency traces also count recreations with identical parameters. */
+    if (told_w != swap_w || told_h != swap_h || told_mode != present_mode || getenv("SSBU_LAT_TRACE")) {
         /* (#691: why a card without mailbox presents as it does - the support question "it tears in full screen") */
         const char *why = "";
         if (present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR && display_fast_present())

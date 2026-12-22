@@ -1270,9 +1270,18 @@ static void build(void)
                 "second at most. Extrapolate: no delay, may overshoot a little when something turns at once. Off: as the game draws it.");
         { int mo = display_motion(); snprintf(r->value, sizeof r->value, "%s", mo == 2 ? "extrapolate" : mo == 1 ? "interpolate" : "off"); }
         note_env(r, "SSBU_MOTION");
-        r = add(R_LATENCY, K_CHOICE, W_NOW, "Frames queued ahead", "How many frames the graphics card may work ahead: 1 is the most responsive, 3 the smoothest on a busy PC. "
+        r = add(R_LATENCY, K_CHOICE,
+#ifdef _WIN32
+                gfx_renderer() == RENDERER_VULKAN ? W_RESTART : W_NOW, "Frames queued ahead",
+                "Auto selects 3 offline and 1 online. Vulkan selects at startup. "
+#else
+                W_NOW, "Frames queued ahead",
+#endif
+                "How many frames the graphics card may work ahead: 1 is the most responsive, 3 the smoothest on a busy PC. "
                 "Vulkan keeps 2 at least (with 1 the processor and the card wait for each other every frame).");
-        snprintf(r->value, sizeof r->value, "%d", ds.latency);
+        if (ds.latency) snprintf(r->value, sizeof r->value, "%d", ds.latency);
+        else snprintf(r->value, sizeof r->value, "auto");
+        note_env(r, "SSBU_LATENCY");
 #if 0   /* (run-ahead off for everyone, issue #250 and the owner 2026-11-10: hitches at GO! and in fights on mid-range PCs;
          * only SSBU_RUNAHEAD turns it on now, for tests) */
         { /* (run-ahead: hle_rb_core.c. Its savestates are set up when the game starts: a change from off takes a restart) */
@@ -2086,10 +2095,18 @@ static void change(const Row *row, int dir)
         break;
     }
     case R_LATENCY:
-        snprintf(v, sizeof v, "%d", cycle(ds.latency - 1, 3, dir) + 1);
-        display_set_latency(atoi(v));
+    {
+#ifdef _WIN32
+        int frames = cycle(ds.latency, 4, dir);
+#else
+        int frames = cycle(ds.latency - 1, 3, dir) + 1;
+#endif
+        if (frames) snprintf(v, sizeof v, "%d", frames);
+        else snprintf(v, sizeof v, "auto");
+        display_set_latency(frames);
         set_display("latency", v);
         break;
+    }
     case R_RUNAHEAD: /* off, 1, 2 (3 only by hand: display.ini or SSBU_RUNAHEAD) */
         snprintf(v, sizeof v, "%d", cycle(display_runahead() > 2 ? 2 : display_runahead(), 3, dir));
         display_set_runahead(atoi(v));

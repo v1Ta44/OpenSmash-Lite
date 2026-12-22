@@ -2,6 +2,8 @@
 
 第一轮基点 `ab3ed484`，第二轮基点 `51465171`，Windows x64 AVX2。游戏逻辑仍为 60 Hz，`SSBU_FRAME_INDEX` 默认仍为 1。现有配置中明确指定的队列深度继续生效。第二轮的实测交接顺序和限制见第 5 节。
 
+**当前 Windows 默认值见第 6 节。** 第 1 至 5 节保留当时构建的默认值和测量条件。用新运行时在线下复现前两轮的优化组合时，请显式设 `SSBU_ONLINE_LATENCY_GATE=1`，并核对既有的队列深度配置。
+
 ## 1. 各层结论和证据
 
 下列外部链接固定到实际查阅的版本。仅比较机制，未引入第三方实现、插件或二进制补丁。
@@ -230,3 +232,52 @@ python tools/latency_trace.py --json $env:SSBU_LAT_TRACE
 隔离目录 `build/checks/latency-r2` 不入库。三方汇总见 `three-way.csv`。计时见 `comparison.txt`、`summary.csv`、`versions.txt`、`gaps.txt`、`menus.txt`，其中 v0、d0 是中间版本。画面读回见 `calibration.txt`。回滚见 `ringd`、`ringv`、`ringprev`、`ringprevv`、`verifyd` 及 `diag.log`。构建、绑定和回放分别见 `normal.log`、`split.log`、`abi.log`、`hash.txt`、`re/compare.txt`、`re/compare-r1.txt`。
 
 盲测可从仓库根目录执行 `python build/checks/latency-r2/blind.py vulkan` 或将末项改成 `direct3d11`。使用 `game/build/ssbu.exe`，A、B 各复制同一份玩家存档，禁用回滚，固定 60 fps 和 clock，随机安排同一 exe 的索引 0、1，各退出一次后揭晓。只测离线，避免带入上述读档失败。现有实测在 240 Hz 桌面离屏运行，未改变系统刷新率。物理 60 Hz、高刷可见窗口、VRR、实际撕裂与手柄到像素延迟尚待盲测。双机联机、真机适配器和实际加载 TrainingModpack 仍需另验。
+
+## 6. Windows 线上延迟 Gate
+
+基于 `50a19912`。目标是让单机的呈现策略和 VI 余量回到第一轮之前的设置，同时保留输入优化与索引 1。下表假设无单项覆盖、启用 low_latency、可用 GPU 时间戳、正常速度、60 fps 游戏时钟。Vulkan 一列写的是在途帧资源数，与交换链图像数量分开计算。
+
+| 启动条件和当前状态 | VI 余量 | D3D11 队列上限 / 高刷快速呈现 | Vulkan 在途帧 / 高刷快速呈现 |
+|---|---|---|---|
+| auto，离线启动 | 固定 4 ms | 3 / 关 | 3 / 关 |
+| auto，联机启动，未入房或已离开 | 固定 4 ms | 3 / 关 | 2 / 自动 |
+| auto，联机启动，实际房间或对局 | 自适应 | 1 / 自动 | 2 / 自动 |
+| 1，任意场景 | 自适应 | 1 / 自动 | 2 / 自动 |
+| 0，任意场景 | 固定 4 ms | 3 / 关 | 3 / 关 |
+
+- **始终独立。** Windows 输入线程继续默认开启 `SSBU_INPUT_ALIGN=1`，保留 VI 唤醒、0.35 ms 补采、USB/HID/BLE 即时唤醒和单快照读取。`SSBU_FRAME_INDEX` 缺省 1，显式 0 才走第二轮 Immediate，原有 `SSBU_FRAME_INDEX_SYNC=0` 逃生开关和索引 2 保留。Gate 不改变游戏帧钟、输入延迟帧数设置或回滚状态。
+- **实际房间。** [host.c](../runtime/host.c) 在 guest 线程启动前读取一次 `net_configured()`。仅 auto 且已配置才在既有帧尾回调中采样。回滚采用 `rb_net_fight_now()` 或 `rb_online_match_now()>0`。其他路径要求有效的本机虚拟 IP。LDN 通过共享锁内的 `ldn_in_network(me)` 确认已建房或已加入且包含本机节点，房主独自在房内也算。Online 路径读取 [hle_online_delay.c](../runtime/hle_online_delay.c) 的 gathering 状态 2（含 Native Arena），或游戏原生网络对战状态、战斗进行中和模式 14 / 20 三者同时成立。仅连上 Yuzu、Host/Join、LAN 或扫描 LDN 不触发。帧尾沿用既有 hook，未用带 15 秒对端历史的 `net_match_on()` 决定 Gate。
+- **热切。** 原子发布当前是否激活。VI 在下一次计算余量时重置初始值和更新计数，原有回滚保护、VRR、变速、低延迟总设置和索引 0 交接规则继续适用。D3D11 在呈现时只对变化的上限调用 `SetMaximumFrameLatency`，沿用设备或 waitable 交换链。仅在支持撕裂且无需同步等待时，快速呈现才增加 `ALLOW_TEARING`。普通日志只在启动和实际状态变化时报告 Gate，同一房间进入对局不重复输出。
+- **会话初始化。** Vulkan 联机启动请求 1，沿用至少两帧的限制。高刷自动条件为显示器 Hz ≥ 配置的 `frame_rate` × 2。Vulkan 的 `wanted_mode()` 不读动态位，进退房不触发重建。联机启动后回主菜单仍保留会话策略，可能撕裂。需要关闭时可单设 `SSBU_FAST_PRESENT=0`。窗口尺寸、显示器、同步条件或用户设置改变仍可正常重建。开启 `SSBU_LAT_TRACE` 时，尺寸和模式相同的成功创建也逐次记录，便于核对。
+- **原版 Vulkan 路径。** 未强制快速呈现或抗撕裂时，离线默认优先 mailbox。无 mailbox 时按原有非整倍刷新率、窗口模式和屏幕刷新率选择 FIFO 或 immediate。VRR、变速和强制同步继续优先适用其原有规则。
+
+### 优先级与复现
+
+| 项目 | 按优先级从高到低 |
+|---|---|
+| VI | 合法 `SSBU_LOW_LATENCY_MARGIN` 固定毫秒数 → `SSBU_LOW_LATENCY_ADAPTIVE=0/1` → 热切默认值。关闭时间戳时无法自适应。 |
+| 队列 | `SSBU_LATENCY=1/2/3` → `display.ini` 的数字 → Gate。环境变量设 `auto` 可临时忽略文件数字。文件缺键或 `latency = auto` 都跟随 Gate。菜单可保存 auto，Vulkan 改深度需重启。 |
+| 快速呈现 | 显式 `SSBU_FAST_PRESENT=0/1/auto` → Gate。显式 auto 在各模式按刷新率判断，缺省时由 Gate 决定是否启用这个判断。 |
+| Vulkan | 在常规呈现路径中，显式 `SSBU_VK_TEARFREE=1/2` 优先于快速呈现，优先 mailbox，60 fps 无 mailbox 时用 FIFO。0 允许 immediate，仍遵守同步与设备能力限制。 |
+| 总开关 | `SSBU_ONLINE_LATENCY_GATE=auto`（缺省）、`1`（全模式）、`0`（原版呈现和余量默认值）。各项显式配置优先，输入和索引独立。 |
+
+历史自动生成的数字与手写数字无法区分。本机 `config/display.ini` 已写 3，Lite-2.0.4 便携包写 1，两者均未修改。只需将文件中该项改为 auto 或设环境变量 `SSBU_LATENCY=auto` 即可跟随上表，其他项目不受固定队列影响。启动日志的 `configured`、`live`、`Vulkan session` 分别表示联机配置、动态默认值和初始化策略，具体生效值看 VI、DXGI 和 Vulkan 日志。
+
+本机隔离构建在 `build/checks/latency-gate/game/build/ssbu.exe`。从仓库根目录运行 `python build/checks/latency-gate/blind_gate.py vulkan`，固定索引 1 随机对比总开关 0/1。使用同目录的 `blind.py` 则强制总开关 1 和队列 1，对比索引 0/1。两者均可把后端换成 `direct3d11`。脚本使用隔离存档、clock、60 fps、RB=0，结束两局后揭晓。脚本和二进制保留在本机忽略目录。
+
+### Gate 验证
+
+Windows x64 AVX2，RTX 4060 Laptop，桌面报告 240 Hz，离屏窗口、clock、隔离存档。真实 DLL 加载后使用游戏菜单进入本地联机，回环 Host 绑定 `127.0.0.1`，关闭 LAN 公告、UPnP、直连与回滚。每个后端各执行两次建房和解散，按呈现样本数停止进程。下表记录状态切换，未重新测量战斗延迟。
+
+| 隔离目录中的运行名 | 观察结果 |
+|---|---|
+| `roomD`，3434 个 S | Gate 依次开、关、开、关，固定 4 ms 与自适应对应切换。DXGI 深度 3→1→3→1→3，五次结果均为 0。ALLOW_TEARING 为 0→1→0→1→0。扫描和返回主菜单没有额外激活。 |
+| `roomV`，3436 个 S | Gate 与 VI 切换相同。2 帧在途，含同参数重建在内仅创建一次 immediate 交换链。 |
+| `offlineD`、`offlineV`、`deferredV` | 离线固定 4 ms，D3D11 上限 3 且快速呈现关闭，Vulkan 为 3 帧、mailbox。Yuzu 延后连接启动为 2 帧、immediate，动态位保持关闭。 |
+| `allD`、`disabledV`、`overrideD` | 线下强开得到自适应和 DXGI 1。联机启动强关得到固定 4 ms 和 Vulkan 3 帧、mailbox。强关下显式队列 1 覆盖 ini 的 2，快速呈现和索引 0 交接仍生效。 |
+
+8 组启动均记录 `SSBU_INPUT_ALIGN=1`，除显式指定 0 的一组外，索引均为 1。日志断言见本机 `verify.py` 和 `verify.log`。指定的 launcher defaults、VK tearfree、latency policy、frame index sync、Native Arena、Yuzu client 与 [Gate 测试](../tests/test_online_latency_gate.py) 共 65 项通过，无跳过。其中 Gate 测试编译实际 C 策略，模拟 LDN 双角色、gathering、Quickplay、Arena、回滚、断线、训练与菜单状态，并检查优先级和刷新率阈值。扩展套件 119 项及 13 个子测试通过，缺少外部大厅服务器跳过 4 项。首次扩展运行中 TrainingModpack 测试的临时目录重命名遇到 WinError 5，未改代码重跑通过。见 `required.log` 和 `extra-final.log`。
+
+`runtime_compile_check.py` 普通与 `--game-dll` 均通过。分离构建自带的模拟 DLL 只用于编译检查。另以 Lite-2.0.4 的真实 DLL 副本执行 `--game-library`，接口 1，绑定 480 个运行时函数，0 个 hook 槽，98 个 NRO。原件和副本 SHA-256 均为 `E8D8063410A1E48900648CBA941C894DA06541FCCC73CFC27F5AAE7033791057`。无新增 game hook。见 `normal.log`、`split.log`、`abi.log`、`hash.txt`。
+
+仍需实机确认可见窗口下的 60 Hz、高刷、VRR、撕裂及黑屏观感，以及双机 Yuzu、Native Arena、Quickplay、回滚对局和实际加载 TrainingModpack。第 5 节的回滚读档限制没有在本次解决。

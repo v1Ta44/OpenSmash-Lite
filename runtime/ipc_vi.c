@@ -610,25 +610,41 @@ static void ll_update_margin(LONG64 period) {
     previous = total;
 }
 
-static LONG64 ll_delay(void) {   /* ticks to hold the signal past the refresh */
-    if (!ll_freq) {
-        LARGE_INTEGER f;
-        QueryPerformanceFrequency(&f);
-        ll_freq = f.QuadPart;
+/* Only the VI thread changes timing. A numeric margin wins over the
+ * adaptive override, which in turn wins over the room default. */
+static void ll_select_margin(void) {
+    static int policy = -2;   /* -1 follows the live bit, 0 fixed, 1 adaptive */
+    static LONG64 initial;
+    int first = policy == -2;
+    if (first) {
         const char *m = getenv("SSBU_LOW_LATENCY_MARGIN");
         const char *a = getenv("SSBU_LOW_LATENCY_ADAPTIVE");
         char *end = NULL;
         double ms = m ? strtod(m, &end) : -1;
         int fixed = m && end != m && !*end && ms >= 0 && ms <= 60000;
-        ll_adaptive = !fixed && !(a && *a == '0') && gpu_timestamps_on();
-#ifndef _WIN32
-        ll_adaptive = ll_adaptive && a && *a == '1';   /* unmeasured platforms opt in */
-#endif
-        ll_margin = (LONG64)((fixed ? ms : 4.0) * ll_freq / 1000);
-        if (window_sync) fprintf(stderr, "[display] low_latency: immediate handoff, release at tick, no pre-release hold\n");
-        else if (display_low_latency()) fprintf(stderr, "[display] low_latency: %s margin %.2f ms (SSBU_LOW_LATENCY_MARGIN=4 for legacy timing)\n",
-                                          ll_adaptive ? "adaptive, initial" : "fixed", (double)ll_margin * 1000 / ll_freq);
+        policy = fixed || !gpu_timestamps_on() || (a && *a == '0') ? 0 : a && *a == '1' ? 1 : -1;
+        initial = (LONG64)((fixed ? ms : 4.0) * ll_freq / 1000);
     }
+    int adaptive = policy < 0 ? display_latency_active() : policy;
+    if (!first && adaptive == ll_adaptive) return;
+    ll_adaptive = adaptive;
+    ll_margin = initial;
+    ll_update = 0;
+    if (window_sync) {
+        if (first) fprintf(stderr, "[display] low_latency: immediate handoff, release at tick, no pre-release hold\n");
+    } else if (display_low_latency()) {
+        fprintf(stderr, "[display] low_latency: %s margin %.2f ms (SSBU_LOW_LATENCY_MARGIN=4 for legacy timing)\n",
+                adaptive ? "adaptive, initial" : "fixed", (double)ll_margin * 1000 / ll_freq);
+    }
+}
+
+static LONG64 ll_delay(void) {   /* ticks to hold the signal past the refresh */
+    if (!ll_freq) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        ll_freq = f.QuadPart;
+    }
+    ll_select_margin();
     if (window_sync || !display_low_latency() || speed_mode) return 0;
     /* (vrr: the present IS the refresh, so a start moved by a varying amount - which is what this delay is - shows as a
      * varying refresh interval. Frames start at the refresh instead, evenly spaced, which is what the display needs.) */

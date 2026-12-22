@@ -71,7 +71,7 @@ static struct {
     int timer;            /* TIMER_* (display.h): where a fight's timer is drawn */
 } cfg = {MODE_WINDOWED, 1280, 720,
 #ifdef _WIN32
-         1,
+         0,
 #else
          3,
 #endif
@@ -152,7 +152,8 @@ static const char DEFAULT_INI[] =
     "; latency = 1-3: how many frames the graphics card may work ahead. Lower is more responsive.\n"
     ";   (the Vulkan renderer keeps 2 at least: with 1 the processor and the card wait for each other every frame)\n"
 #ifdef _WIN32
-    "latency = 1\n"
+    "; auto uses 3 offline and 1 online (Vulkan chooses once at startup). A number pins the depth.\n"
+    "latency = auto\n"
 #else
     "latency = 3\n"
 #endif
@@ -318,6 +319,24 @@ const char *display_ini_path(void) {
 
 const char *display_default_ini(void) { return DEFAULT_INI; }
 
+static int latency_env = -1;   /* independent of the menu's saved selection */
+static int fast_override = -2;  /* -2: follow gate, -1: explicit auto, 0/1: off/on */
+static int session_fast;
+static int live_fast;
+
+static int latency_depth(const char *value, int fallback) {
+#ifdef _WIN32
+    if (!_stricmp(value, "auto")) return 0;
+    char *end;
+    long n = strtol(value, &end, 10);
+    if (end == value || *end) return fallback;
+#else
+    (void)fallback;
+    int n = atoi(value);
+#endif
+    return n < 1 ? 1 : n > 3 ? 3 : (int)n;
+}
+
 static BOOL CALLBACK load_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     (void)once; (void)param; (void)ctx;
     const char *env = getenv("SSBU_DISPLAY"), *path = display_ini_path();
@@ -340,7 +359,7 @@ static BOOL CALLBACK load_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
         else if (!_stricmp(key, "pacing")) parse_pacing(value);
         else if (!_stricmp(key, "frame_rate")) cfg_frame_rate = parse_frame_rate(value, path);
         else if (!_stricmp(key, "motion")) cfg_motion = parse_motion(value, path);
-        else if (!_stricmp(key, "latency")) cfg.latency = atoi(value);
+        else if (!_stricmp(key, "latency")) cfg.latency = latency_depth(value, cfg.latency);
         else if (!_stricmp(key, "low_latency")) cfg.low_latency = atoi(value) != 0;
         else if (!_stricmp(key, "runahead")) (void)value;   /* (ignored: run-ahead is off for everyone, issue #250; SSBU_RUNAHEAD only) */
         else if (!_stricmp(key, "hide_cursor")) cfg.hide_cursor = atoi(value) != 0;
@@ -380,7 +399,9 @@ static BOOL CALLBACK load_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     if ((env = getenv("SSBU_FRAME_RATE")) && *env) cfg_frame_rate = parse_frame_rate(env, "SSBU_FRAME_RATE");
     if ((env = getenv("SSBU_MOTION")) && *env) cfg_motion = parse_motion(env, "SSBU_MOTION");
     if ((env = getenv("SSBU_LOW_LATENCY")) && *env) cfg.low_latency = atoi(env) != 0;
-    if ((env = getenv("SSBU_LATENCY")) && *env) cfg.latency = atoi(env);
+    if ((env = getenv("SSBU_LATENCY")) && *env) latency_env = latency_depth(env, -1);
+    if ((env = getenv("SSBU_FAST_PRESENT")) && *env)
+        fast_override = !strcmp(env, "1") ? 1 : !strcmp(env, "0") ? 0 : !_stricmp(env, "auto") ? -1 : -2;
     if ((env = getenv("SSBU_WINDOW_SIZE")) && *env) sscanf(env, "%dx%d", &cfg.width, &cfg.height);
     if ((env = getenv("SSBU_RENDER_SCALE")) && *env) parse_render_scale(env);
     if ((env = getenv("SSBU_RENDERER")) && *env) parse_renderer(env, "SSBU_RENDERER");
@@ -391,8 +412,6 @@ static BOOL CALLBACK load_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
         fprintf(stderr, "[display] SSBU_SPEED is a number of times 60 frames a second, up to %g (0: uncapped), not '%s': normal speed\n", SPEED_MAX, env);
     if (cfg.width < 320) cfg.width = 320;
     if (cfg.height < 180) cfg.height = 180;
-    if (cfg.latency < 1) cfg.latency = 1;
-    if (cfg.latency > 3) cfg.latency = 3;
     cfg.loaded = 1;
     return TRUE;
 }
@@ -402,7 +421,42 @@ static void load(void) {
     InitOnceExecuteOnce(&once, load_once, NULL, NULL);
 }
 
-int display_latency(void) { load(); return cfg.latency; }
+/* Nothing in the config loader starts networking. The host calls this once after
+ * processing --online and before either renderer starts. Keep Vulkan's choice
+ * independent of the live bit: wanted_mode() is polled on every present. */
+int display_latency_active(void) { return __atomic_load_n(&live_fast, __ATOMIC_ACQUIRE); }
+static int queue_depth(int fast) {
+    load();
+    int pinned = latency_env >= 0 ? latency_env : cfg.latency;
+    return pinned ? pinned : fast ? 1 : 3;
+}
+int display_latency(void) { return queue_depth(session_fast); }
+int display_dxgi_latency(void) { return queue_depth(display_latency_active()); }
+
+static int watch_rooms;
+int display_latency_start(int configured) {
+    load();
+    const char *e = getenv("SSBU_ONLINE_LATENCY_GATE");
+    int mode = e && !strcmp(e, "1") ? 1 : e && !strcmp(e, "0") ? 0 : -1;
+    watch_rooms = mode < 0 && configured;
+    session_fast = mode == 1 || watch_rooms;
+    __atomic_store_n(&live_fast, mode == 1, __ATOMIC_RELEASE);
+    fprintf(stderr, "[latency] SSBU_ONLINE_LATENCY_GATE=%s configured=%d live=%s (VI margin, DXGI depth and flags), "
+            "Vulkan session=%s (depth request %d, present mode fixed across room changes), DXGI depth=%d (%s), SSBU_FAST_PRESENT=%s\n",
+            mode < 0 ? "auto" : mode ? "1" : "0", configured, display_latency_active() ? "on" : "off",
+            session_fast ? "fast" : "legacy", display_latency(), display_dxgi_latency(),
+            latency_env >= 0 ? "SSBU_LATENCY" : cfg.latency ? "display.ini" : "auto",
+            fast_override == -2 ? "gate" : fast_override < 0 ? "auto" : fast_override ? "1" : "0");
+    return watch_rooms;
+}
+
+void display_latency_room(const char *reason) {
+    int on = reason != NULL;
+    if (!watch_rooms || on == display_latency_active()) return;
+    __atomic_store_n(&live_fast, on, __ATOMIC_RELEASE);
+    fprintf(stderr, "[latency] online gate live=%s (%s), Vulkan session unchanged\n",
+            on ? "on" : "off", reason ? reason : "left room or match");
+}
 int display_low_latency(void) { load(); return cfg.low_latency; }
 /* run-ahead's frames (display.ini; hle_rb_core.c reads it at each fight frame, SSBU_RUNAHEAD over it) */
 static volatile LONG saved_runahead = -1;
@@ -609,8 +663,12 @@ void display_set_pacing(Pacing pacing) { load(); cfg.pacing = pacing; }
 void display_set_hide_cursor(int on) { load(); cfg.hide_cursor = on != 0; }
 void display_set_latency(int frames) {
     load();
+#ifdef _WIN32
+    cfg.latency = frames < 0 ? 0 : frames > 3 ? 3 : frames;
+#else
     cfg.latency = frames < 1 ? 1 : frames > 3 ? 3 : frames;
-    InterlockedExchange(&asked_latency, cfg.latency);
+#endif
+    InterlockedExchange(&asked_latency, latency_env >= 0 ? latency_env : cfg.latency);
 }
 int display_take_latency(void) { return (int)InterlockedExchange(&asked_latency, 0); }
 int display_take_mode(void) { return (int)InterlockedExchange(&asked_mode, -1); }
@@ -990,21 +1048,18 @@ void display_set_tearing(int supported) { tearing = supported; }
 static int fast_present_wanted(int mode, int sync, int hz, int rate) {
     return !sync && (mode == 1 || (mode < 0 && rate > 0 && hz >= 2 * rate));
 }
-int display_fast_present(void) {
+static int fast_present_for(int enabled) {
 #ifdef _WIN32
-    static int mode = -2;
-    if (mode == -2) {
-        const char *e = getenv("SSBU_FAST_PRESENT");
-        mode = e && !strcmp(e, "1") ? 1 : e && !strcmp(e, "0") ? 0 : -1;
-        fprintf(stderr, "[display] SSBU_FAST_PRESENT=%s (0: legacy, 1: allow tearing, auto: at least twice frame_rate)\n",
-                mode < 0 ? "auto" : mode ? "1" : "0");
-    }
+    int mode = fast_override == -2 ? (enabled ? -1 : 0) : fast_override;
     return fast_present_wanted(mode, display_present_sync(), display_fifo_tearfree_hz(), display_frame_rate());
 #else
     (void)fast_present_wanted;
     return 0;
 #endif
 }
+
+int display_fast_present(void) { return fast_present_for(session_fast); }
+int display_dxgi_fast_present(void) { return fast_present_for(display_latency_active()); }
 
 unsigned display_present_flags(void) {
     load();

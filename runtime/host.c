@@ -21,6 +21,9 @@ char rt_romfs_warning[320];   /* (hle_fs.c fills it: unconfirmed game data, for 
 #include "hookable.h"
 #include "input_seq.h"
 #include "settings.h"
+#ifdef _WIN32
+#include "net.h"
+#endif
 /* rt_cpu_needs: what this file was compiled for, which cpu_check.c checks the processor for first */
 #define RT_CPU_DEFINE_NEEDS
 #include "cpu_check.h"
@@ -792,9 +795,25 @@ int net_match_on(void);   /* (hle_rb_core.c) */
 static volatile int hud_wide_seen;
 static int hud_wide_now(void);   /* (below) */
 static int hud_fought, hud_over;   /* (hud_wide_now's latch: this scene had its fight, and the fight is over) */
+#ifdef _WIN32
+static int latency_watch;
+/* Sample only on the guest frame-end thread. net_match_on() also counts
+ * recently heard peers for 15 seconds, which would leak into menus here. */
+static const char *latency_room_now(void) {
+    int online_room_now(void), rb_online_match_now(void), rb_net_fight_now(void);
+    if (rb_net_fight_now() || rb_online_match_now() > 0) return "rollback match";
+    u32 me = net_local_ip();
+    if (!me) return NULL;   /* deferred connection or disconnected transport */
+    if (ldn_in_network(me)) return "local wireless room";
+    return online_room_now() ? "Online gathering or match" : NULL;
+}
+#endif
 static void net_match_watch(Cpu *c, const u64 args[8], void *ctx) {
     (void)c; (void)args; (void)ctx;
     net_match_seen = net_match_on();
+#ifdef _WIN32
+    if (latency_watch) display_latency_room(latency_room_now());
+#endif
     hud_wide_seen = hud_wide_now();   /* (first: a new scene clears the latch) */
     if (game_fight_on()) hud_fought = 1;
     else if (hud_fought && !line_on()) hud_over = 1;   /* (the KO's finish after GAME! is still the fight: the fighters' line runs) */
@@ -2651,6 +2670,9 @@ int main(int argc, char **argv) {
     mods_start(dir);
     kernel_init();
     load(dir);
+#ifdef _WIN32
+    latency_watch = display_latency_start(net_configured());
+#endif
     void mod_refresh_init(void);
     mod_refresh_init();   /* material lifetime hooks, before guest threads start */
     movie_test_start();

@@ -50,7 +50,12 @@ int display_timer(void);
 void display_set_timer(int timer);
 /* The picture (display_aspect's shape) centred in a w x h back buffer. */
 void display_fit(unsigned w, unsigned h, unsigned *x, unsigned *y, unsigned *fw, unsigned *fh);
-int display_latency(void);              /* frames the GPU may queue ahead: 1-3 */
+/* The game thread publishes room transitions. Renderers never inspect guest state. */
+int display_latency_start(int configured);   /* before guest threads, returns whether to watch rooms */
+void display_latency_room(const char *reason);   /* NULL on leaving */
+int display_latency_active(void);
+int display_latency(void);              /* queue depth at device creation (Vulkan, Metal) */
+int display_dxgi_latency(void);         /* live DXGI limit */
 int display_low_latency(void);          /* low_latency: the game released late in the frame (ipc_vi.c) */
 void display_before_present(void);       /* (the renderers, before each present: the loading animation stops at the first) */
 void display_loading_note(const char *note);   /* (the text beside the loading animation, e.g. "Shaders 40%"; NULL: none) */
@@ -74,7 +79,8 @@ void display_set_shader_complete(int complete);
 /* The renderer says whether the swap chain can tear (for VRR); the flags each Present gets. */
 void display_set_tearing(int supported);
 unsigned display_present_flags(void);
-int display_fast_present(void);   /* Windows: allow immediate presentation on fast displays */
+int display_fast_present(void);        /* session policy for Vulkan */
+int display_dxgi_fast_present(void);   /* live DXGI flag */
 /* `display` pacing cannot wait for the monitor's refreshes here (a laptop's panel is driven by the
  * processor's graphics while the game draws on the discrete card: IDXGIOutput_WaitForVBlank then
  * fails), or the monitor's rate is no multiple of the game's 60 frames a second (165 Hz: 2.75

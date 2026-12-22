@@ -55,7 +55,9 @@ static UINT swapchain_flags;
 #ifdef _WIN32
 static HANDLE frame_available;   /* process lifetime, like the swapchain */
 #endif
+static UINT requested_latency;
 static void set_frame_latency(UINT latency) {
+    requested_latency = latency;
     HRESULT hr;
 #ifdef _WIN32
     if (swapchain_flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) {
@@ -891,7 +893,7 @@ static BOOL CALLBACK init(PINIT_ONCE o, PVOID p, PVOID *c) {
     }
     /* full screen is gpu_display.c's (a borderless window), never DXGI's own */
     IDXGIFactory2_MakeWindowAssociation(factory, window, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
-    set_frame_latency((UINT)display_latency());
+    set_frame_latency((UINT)display_dxgi_latency());
 #ifdef _WIN32
     fprintf(stderr, "[gfx] SSBU_DXGI_WAITABLE=%d (0: device limit only)\n", frame_available != NULL);
 #endif
@@ -7483,8 +7485,9 @@ void d3d11_present(u64 guest, u32 width, u32 height) {
     if (keys & 2) { details = !details; overlay = 1; }
     int menu_shot = menu_frame(&overlay, (keys & 4) != 0) & MENU_SHOT;   /* the settings menu (gpu_menu.c) */
     if (menu_shot) keys &= ~4;
-    int latency = display_take_latency();   /* (changed in the menu) */
-    if (latency) set_frame_latency((UINT)latency);
+    /* Menu pins and gate transitions use the same device, including waitable chains. */
+    UINT latency = (UINT)display_dxgi_latency();
+    if (latency != requested_latency) set_frame_latency(latency);
     if (keys & 4) {   /* F3: the frame as the game drew it (without the overlay) */
         CreateDirectoryA("screenshots", NULL);
         SYSTEMTIME st;
@@ -7652,7 +7655,7 @@ void d3d11_present(u64 guest, u32 width, u32 height) {
     UINT flags = display_present_flags();
     UINT sync = display_present_sync() && !(flags & 0x200u) ? 1 : 0;
 #ifdef _WIN32
-    if (!sync && (swapchain_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) && display_fast_present())
+    if (!sync && (swapchain_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) && display_dxgi_fast_present())
         flags |= DXGI_PRESENT_ALLOW_TEARING;
     static UINT last_flags = ~0u, last_sync = ~0u;
     if (flags != last_flags || sync != last_sync) {
