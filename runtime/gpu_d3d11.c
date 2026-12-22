@@ -51,6 +51,32 @@ static ID3D11Device *dev, *compile_dev;
 static ID3D11DeviceContext *ctx;
 static IDXGISwapChain1 *swapchain;
 static UINT swapchain_flags;
+#ifdef _WIN32
+static HANDLE frame_available;   /* process lifetime, like the swapchain */
+#endif
+static void set_frame_latency(UINT latency) {
+    HRESULT hr;
+#ifdef _WIN32
+    if (swapchain_flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) {
+        IDXGISwapChain2 *chain;
+        hr = IDXGISwapChain1_QueryInterface(swapchain, &IID_IDXGISwapChain2, (void **)&chain);
+        if (SUCCEEDED(hr)) {
+            hr = IDXGISwapChain2_SetMaximumFrameLatency(chain, latency);
+            if (!frame_available) frame_available = IDXGISwapChain2_GetFrameLatencyWaitableObject(chain);
+            IDXGISwapChain2_Release(chain);
+        }
+    } else
+#endif
+    {
+        IDXGIDevice1 *dxgi1;
+        hr = ID3D11Device_QueryInterface(dev, &IID_IDXGIDevice1, (void **)&dxgi1);
+        if (SUCCEEDED(hr)) {
+            hr = IDXGIDevice1_SetMaximumFrameLatency(dxgi1, latency);
+            IDXGIDevice1_Release(dxgi1);
+        }
+    }
+    fprintf(stderr, "[gfx] maximum frame latency %u (SSBU_LATENCY=3 for legacy), result %#lx\n", latency, (unsigned long)hr);
+}
 /* The game's picture at its own size (1920x1080 times the render scale), before it is fitted
  * into the window (screenshots read it): its bytes as the game's framebuffer has them (sRGB),
  * read plainly (final_srv) or as sRGB (final_srv_srgb: shrinking it averages in linear light). */
@@ -842,20 +868,31 @@ static BOOL CALLBACK init(PINIT_ONCE o, PVOID p, PVOID *c) {
         IDXGIFactory5_Release(factory5);
     }
     swapchain_flags = tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+#ifdef _WIN32
+    const char *waitable = getenv("SSBU_DXGI_WAITABLE");
+    if (waitable && *waitable == '1') swapchain_flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+#endif
     display_set_tearing(tearing != FALSE);
     DXGI_SWAP_CHAIN_DESC1 sd = {0, 0, DXGI_FORMAT_R8G8B8A8_UNORM, FALSE, {1, 0}, DXGI_USAGE_RENDER_TARGET_OUTPUT, 2,
                                 DXGI_SCALING_STRETCH, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_ALPHA_MODE_UNSPECIFIED, swapchain_flags};
-    if (FAILED(IDXGIFactory2_CreateSwapChainForHwnd(factory, (IUnknown *)dev, window, &sd, NULL, NULL, &swapchain))) {
+    HRESULT created = IDXGIFactory2_CreateSwapChainForHwnd(factory, (IUnknown *)dev, window, &sd, NULL, NULL, &swapchain);
+#ifdef _WIN32
+    if (FAILED(created) && (swapchain_flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)) {
+        fprintf(stderr, "[gfx] waitable swap chain unavailable, retrying without it\n");
+        sd.Flags = swapchain_flags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        created = IDXGIFactory2_CreateSwapChainForHwnd(factory, (IUnknown *)dev, window, &sd, NULL, NULL, &swapchain);
+    }
+#endif
+    if (FAILED(created)) {
         fprintf(stderr, "[gfx] cannot create the swap chain\n");
         return TRUE;
     }
     /* full screen is gpu_display.c's (a borderless window), never DXGI's own */
     IDXGIFactory2_MakeWindowAssociation(factory, window, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
-    IDXGIDevice1 *dxgi_dev1;
-    if (SUCCEEDED(IDXGIDevice_QueryInterface(dxgi_dev, &IID_IDXGIDevice1, (void **)&dxgi_dev1))) {
-        IDXGIDevice1_SetMaximumFrameLatency(dxgi_dev1, (UINT)display_latency());
-        IDXGIDevice1_Release(dxgi_dev1);
-    }
+    set_frame_latency((UINT)display_latency());
+#ifdef _WIN32
+    fprintf(stderr, "[gfx] SSBU_DXGI_WAITABLE=%d (0: device limit only)\n", frame_available != NULL);
+#endif
     IDXGIFactory2_Release(factory); IDXGIAdapter_Release(adapter); IDXGIDevice_Release(dxgi_dev);
 
     ID3DBlob *vs = compile_hlsl(BLIT_HLSL, "vs", "vs_5_0"), *ps = compile_hlsl(BLIT_HLSL, "ps", "ps_5_0");
@@ -7259,6 +7296,10 @@ static u64 last_present_guest;   /* (gfx_present_again) */
 static volatile LONG presented_once;
 void d3d11_present(u64 guest, u32 width, u32 height) {
     (void)width; (void)height;
+#ifdef _WIN32
+    /* Optional bounded wait before composing. Never sleep holding the renderer lock. */
+    if (frame_available) WaitForSingleObject(frame_available, 1);
+#endif
     if (!enter()) return;
     { void gpu_lat_shown_note(u64 g); gpu_lat_shown_note(guest); }   /* (SSBU_LAT_TRACE: the picture's logic frame, gpu.c) */
     last_present_guest = guest;
@@ -7423,13 +7464,7 @@ void d3d11_present(u64 guest, u32 width, u32 height) {
     int menu_shot = menu_frame(&overlay, (keys & 4) != 0) & MENU_SHOT;   /* the settings menu (gpu_menu.c) */
     if (menu_shot) keys &= ~4;
     int latency = display_take_latency();   /* (changed in the menu) */
-    if (latency) {
-        IDXGIDevice1 *dxgi1;
-        if (SUCCEEDED(ID3D11Device_QueryInterface(dev, &IID_IDXGIDevice1, (void **)&dxgi1))) {
-            IDXGIDevice1_SetMaximumFrameLatency(dxgi1, (UINT)latency);
-            IDXGIDevice1_Release(dxgi1);
-        }
-    }
+    if (latency) set_frame_latency((UINT)latency);
     if (keys & 4) {   /* F3: the frame as the game drew it (without the overlay) */
         CreateDirectoryA("screenshots", NULL);
         SYSTEMTIME st;
@@ -7594,8 +7629,18 @@ void d3d11_present(u64 guest, u32 width, u32 height) {
     display_before_present();   /* (gpu_display.c: the loading animation stops) */
     /* (`display` pacing cannot wait for this monitor's refreshes - the panel is another card's - or its rate is no
      * multiple of 60: sync interval 1 makes the present itself wait for the vblank; ALLOW_TEARING is only asked for with 0) */
-    UINT sync = display_present_sync() && !(display_present_flags() & 0x200u) ? 1 : 0;
-    hr = IDXGISwapChain1_Present(swapchain, sync, display_present_flags());   /* (blocks while the GPU is frames behind) */
+    UINT flags = display_present_flags();
+    UINT sync = display_present_sync() && !(flags & 0x200u) ? 1 : 0;
+#ifdef _WIN32
+    if (!sync && (swapchain_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) && display_fast_present())
+        flags |= DXGI_PRESENT_ALLOW_TEARING;
+    static UINT last_flags = ~0u, last_sync = ~0u;
+    if (flags != last_flags || sync != last_sync) {
+        fprintf(stderr, "[gfx] DXGI sync %u, ALLOW_TEARING %d\n", sync, !!(flags & DXGI_PRESENT_ALLOW_TEARING));
+        last_flags = flags; last_sync = sync;
+    }
+#endif
+    hr = IDXGISwapChain1_Present(swapchain, sync, flags);   /* (blocks while the GPU is frames behind) */
 #ifdef _WIN32
     if (SUCCEEDED(hr)) display_show_window();
 #endif

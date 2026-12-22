@@ -1832,12 +1832,43 @@ const char *pad_raw_name(int bit) {
 const char *pad_button_name(int npad) { return npad >= 0 && npad < 16 ? NPAD_BUTTON_NAMES[npad] : "?"; }
 
 /* ---- the input thread ---------------------------------------------------------------- */
+#ifdef _WIN32
+static HANDLE poll_event;   /* auto-reset, process lifetime, published before the device threads start */
+static volatile LONG poll_release;
+#endif
+int pad_poll_aligned(void) {
+#ifdef _WIN32
+    return __atomic_load_n(&poll_event, __ATOMIC_ACQUIRE) != NULL;
+#else
+    return 0;
+#endif
+}
+void pad_poll_wake(int release) {
+#ifdef _WIN32
+    HANDLE event = __atomic_load_n(&poll_event, __ATOMIC_ACQUIRE);
+    if (event) {
+        if (release) InterlockedExchange(&poll_release, 1);
+        SetEvent(event);
+    }
+#else
+    (void)release;
+#endif
+}
+
 static DWORD WINAPI input_thread(LPVOID unused) {
     (void)unused;
     SetThreadDescription(GetCurrentThread(), L"input");
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
+#ifdef _WIN32
+    const char *align = getenv("SSBU_INPUT_ALIGN");
+    HANDLE wake = align && *align == '0' ? NULL : CreateEventW(NULL, FALSE, FALSE, NULL);
+    __atomic_store_n(&poll_event, wake, __ATOMIC_RELEASE);
+    fprintf(stderr, "[input] SSBU_INPUT_ALIGN=%d: 1 ms poll%s\n", wake != NULL,
+            wake ? " plus VI release, one short follow-up and USB/BLE report wakeups (0: timer only)" : " only");
+    int follow_up = 0;
+#endif
     usb_ignore = padusb_start();
     {   const char *e = getenv("SSBU_SWITCH2");   /* (over controllers.ini's switch2_bluetooth) */
         int want = e && *e ? atoi(e) : cfg.switch2;
@@ -1857,7 +1888,22 @@ static DWORD WINAPI input_thread(LPVOID unused) {
         if (ble_on) ble_poll(fresh, names, info);
         publish(fresh, names, info);
         LARGE_INTEGER due = {.QuadPart = -10000};   /* 1 ms */
-        if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, 50);
+#ifdef _WIN32
+        /* The first read is often ~1 ms after release. Rearming a full ms
+         * after the wake misses it. Shorten just one interval per release. */
+        if (follow_up) { due.QuadPart = -3500; follow_up = 0; }
+#endif
+        if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
+#ifdef _WIN32
+            if (wake) {
+                HANDLE waits[] = {wake, timer};
+                DWORD result = WaitForMultipleObjects(2, waits, FALSE, 2);
+                if (result == WAIT_OBJECT_0) follow_up = InterlockedExchange(&poll_release, 0);
+                if (result != WAIT_FAILED) continue;
+            }
+#endif
+            WaitForSingleObject(timer, 50);
+        }
         else Sleep(1);
     }
 }

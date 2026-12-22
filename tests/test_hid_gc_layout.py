@@ -43,7 +43,11 @@ static u32 pad_style(u32 id) { (void)id; return active_style; }
 static int seq_player(u32 id) { (void)id; return 0; }
 static void seq_player_poll(u64*b,i32*x,i32*y) { (void)b;(void)x;(void)y; }
 static void seq2_player_poll(u64*b,i32*x,i32*y) { (void)b;(void)x;(void)y; }
-static int pad_get(u32 id,PadState*p) { (void)id; *p=pad;return 1; }
+static int aligned, reads, remote;
+static int pad_poll_aligned(void) { return aligned; }
+static int rb_slot_remote(u32 id) { (void)id; return remote; }
+static int pad_get(u32 id,PadState*p) { (void)id; reads++; *p=pad;return 1; }
+static int pad_snapshot(u32 id,PadState*p) { return pad_get(id,p); }
 static int pad_background(void) { return 1; }
 static int gfx_window_focused(void) { return 1; }
 static u64 scripted_buttons(i32*x,i32*y) { (void)x;(void)y;return 0; }
@@ -68,12 +72,15 @@ void vi_lat_poll(u64 b) { (void)b; }   /* (ipc_vi.c's SSBU_LAT_TRACE: off) */
         harness += r'''
 int main(void) {
     struct { GcState state; unsigned char guard[16]; } out;
-    const i32 pressure[][2]={{0,0},{12345,0},{0,23456},{12345,23456},{32767,32767}};
+    const i32 pressure[][2]={{0,0},{0x27ff,0x2800},{12345,0},{0,23456},{12345,23456},{32767,32767}};
+    pad.connected=1; pad.gc=1;
     pad.buttons=1;pad.lx=123;pad.ly=-456;pad.rx=789;pad.ry=-1011;
-    for (unsigned i=0;i<sizeof pressure/sizeof *pressure;i++) {
+    for (aligned=0;aligned<=1;aligned++) for (unsigned i=0;i<sizeof pressure/sizeof *pressure;i++) {
+        reads=0;
         memset(&out,0xa5,sizeof out);
         pad.lt=pressure[i][0];pad.rt=pressure[i][1];
         npad_state((u64)(uintptr_t)&out.state,0,STYLE_GC);
+        assert(reads==1);
         assert(out.state.trigger_l==(u32)pad.lt);
         assert(out.state.trigger_r==(u32)pad.rt);
         assert(out.state.buttons==1 && out.state.left[0]==123 && out.state.left[1]==-456);
@@ -83,7 +90,10 @@ int main(void) {
     }
     /* FullKey keeps its reserved word and must not acquire GC trigger fields. */
     unsigned char fullkey[56]; memset(fullkey,0xa5,sizeof fullkey);
-    active_style=STYLE_FULLKEY;
+    aligned=1; remote=1;
+    npad_state((u64)(uintptr_t)&out.state,0,STYLE_FULLKEY);
+    assert(out.state.attributes==0); /* negotiated GC style */
+    remote=0; pad.gc=0; active_style=STYLE_FULLKEY;
     npad_state((u64)(uintptr_t)fullkey,0,STYLE_FULLKEY);
     u32 reserved;memcpy(&reserved,fullkey+36,4);assert(reserved==0);
     for (unsigned i=40;i<sizeof fullkey;i++) assert(fullkey[i]==0xa5);

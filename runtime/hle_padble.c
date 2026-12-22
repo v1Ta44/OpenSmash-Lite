@@ -36,6 +36,7 @@ void padble_player(int port, int slot) { (void)port; (void)slot; }
 void padble_vibrate(int port, const float motors[2][4]) { (void)port; (void)motors; }
 #else
 #include "switch2_proto.h"
+#include "pad.h"
 
 /* ---- WinRT's ABI, by vtable slot ----------------------------------------------------------------------------------
  * Every WinRT interface is IInspectable's six slots (QueryInterface, AddRef, Release, GetIids, GetRuntimeClassName,
@@ -685,6 +686,7 @@ static void on_report(Sess *s, const uint8_t *d, size_t n, uint64_t at) {
     if (ok) gestures(s, at);
     ReleaseSRWLockExclusive(&pads_lock);
     if (!ok) return;
+    pad_poll_wake(0);
     if (!s->rate_t0) s->rate_t0 = at;
     else if (!s->rate_done && at - s->rate_t0 >= 5000000000ull) {
         s->rate_done = 1;

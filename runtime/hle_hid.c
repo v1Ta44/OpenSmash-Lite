@@ -170,15 +170,15 @@ u32 rb_slot_phys(u32 id);
 
 /* A player is connected while a pad drives it, while it is the keyboard's, and (player 1) during
  * a scripted run. */
-static int pad_connected(u32 id) {
+static int pad_snapshot(u32 id, PadState *p) {
     static int scripted = -1;
     if (scripted < 0) scripted = getenv("SSBU_INPUT") != NULL || input_seq_on();
     if (id >= PAD_SLOTS) return 0;
     if (bench_on() && !bench_pads()) return id == NPAD_NO1;
-    PadState p;
     u32 ph = rb_slot_phys(id);   /* (rollback: the game's slot reads this PC's slot ph; id itself with SSBU_RB unset) */
-    return (!seq_player(ph) && pad_get(ph, &p)) || (int)ph == keyboard_slot() || (ph == NPAD_NO1 && scripted) || (ph == 1 && seq_player(ph)) || rb_slot_remote(id);
+    return (!seq_player(ph) && pad_get(ph, p)) || (int)ph == keyboard_slot() || (ph == NPAD_NO1 && scripted) || (ph == 1 && seq_player(ph)) || rb_slot_remote(id);
 }
+static int pad_connected(u32 id) { PadState p; return pad_snapshot(id, &p); }
 
 /* The player's style: a GameCube controller while its pad plays as one, else a Pro Controller. */
 static u32 pad_style(u32 id) {
@@ -258,14 +258,19 @@ static void npad_state(u64 out, u32 id, u32 style) {
     u64 buttons = 0;
     i32 lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
     u32 attributes = 0;
-    if (style && pad_style(id) == style) {
+    /* Style and values from one publication, even if USB disconnects mid-read.
+     * Remote slots keep their negotiated style and the tape owns their values. */
+    PadState p = {0};
+    int snapshot = style && pad_poll_aligned() && !rb_slot_remote(id);
+    u32 actual = !style ? 0 : !snapshot ? pad_style(id) : !pad_snapshot(id, &p) ? 0 :
+                 p.connected && p.gc ? STYLE_GC : STYLE_FULLKEY;
+    if (style && actual == style) {
         attributes = ATTR_CONNECTED | ATTR_WIRED;
-        PadState p;
         u32 ph = rb_slot_phys(id);
         if (bench_on() && !bench_pads()) {
             if (id == NPAD_NO1) buttons = bench_buttons(&lx, &ly);
         } else if (seq_player(ph)) { if (ph == NPAD_NO1) seq_player_poll(&buttons, &lx, &ly); else seq2_player_poll(&buttons, &lx, &ly); }
-        else if (pad_get(ph, &p) && (pad_background() || gfx_window_focused())) {
+        else if ((snapshot ? p.connected : pad_get(ph, &p)) && (pad_background() || gfx_window_focused())) {
             buttons = p.buttons;
             lx = p.lx; ly = p.ly; rx = p.rx; ry = p.ry;
             lt = p.lt; rt = p.rt;

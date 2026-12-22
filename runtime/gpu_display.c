@@ -69,7 +69,13 @@ static struct {
     int view;             /* VIEW_* (display.h) */
     int uw_online;        /* experimental_ultrawide_online: the picture shape kept in online matches (read at the start) */
     int timer;            /* TIMER_* (display.h): where a fight's timer is drawn */
-} cfg = {MODE_WINDOWED, 1280, 720, 3, 1, 1, 1, PACING_CLOCK, 0, "auto", 1.0f, 1.0, RENDERER_DEFAULT, "16:9", VIEW_HYBRID, 0, TIMER_RIGHT};
+} cfg = {MODE_WINDOWED, 1280, 720,
+#ifdef _WIN32
+         1,
+#else
+         3,
+#endif
+         1, 1, 1, PACING_CLOCK, 0, "auto", 1.0f, 1.0, RENDERER_DEFAULT, "16:9", VIEW_HYBRID, 0, TIMER_RIGHT};
 
 static volatile LONG shader_complete;   /* default: smooth, share one short wait across the frame */
 static int cfg_runahead;   /* display.ini's runahead (display_runahead) */
@@ -145,7 +151,11 @@ static const char DEFAULT_INI[] =
     "motion = off\n"
     "; latency = 1-3: how many frames the graphics card may work ahead. Lower is more responsive.\n"
     ";   (the Vulkan renderer keeps 2 at least: with 1 the processor and the card wait for each other every frame)\n"
+#ifdef _WIN32
+    "latency = 1\n"
+#else
     "latency = 3\n"
+#endif
     "; low_latency = 1: the game starts each frame later, as late as it can and still be ready for the next\n"
     ";   refresh, so it reads the controller later: up to most of a frame less input delay. 0: at the refresh.\n"
     "low_latency = 1\n"
@@ -370,6 +380,7 @@ static BOOL CALLBACK load_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     if ((env = getenv("SSBU_FRAME_RATE")) && *env) cfg_frame_rate = parse_frame_rate(env, "SSBU_FRAME_RATE");
     if ((env = getenv("SSBU_MOTION")) && *env) cfg_motion = parse_motion(env, "SSBU_MOTION");
     if ((env = getenv("SSBU_LOW_LATENCY")) && *env) cfg.low_latency = atoi(env) != 0;
+    if ((env = getenv("SSBU_LATENCY")) && *env) cfg.latency = atoi(env);
     if ((env = getenv("SSBU_WINDOW_SIZE")) && *env) sscanf(env, "%dx%d", &cfg.width, &cfg.height);
     if ((env = getenv("SSBU_RENDER_SCALE")) && *env) parse_render_scale(env);
     if ((env = getenv("SSBU_RENDERER")) && *env) parse_renderer(env, "SSBU_RENDERER");
@@ -973,6 +984,27 @@ static volatile LONG vblank_extra, vblank_hz;   /* (display_tick_stretch: monito
 static int tearing;
 
 void display_set_tearing(int supported) { tearing = supported; }
+
+/* Never override the sync fallback that is pacing the game. Use the configured
+ * rate so entering an online match cannot cause a swapchain rebuild. */
+static int fast_present_wanted(int mode, int sync, int hz, int rate) {
+    return !sync && (mode == 1 || (mode < 0 && rate > 0 && hz >= 2 * rate));
+}
+int display_fast_present(void) {
+#ifdef _WIN32
+    static int mode = -2;
+    if (mode == -2) {
+        const char *e = getenv("SSBU_FAST_PRESENT");
+        mode = e && !strcmp(e, "1") ? 1 : e && !strcmp(e, "0") ? 0 : -1;
+        fprintf(stderr, "[display] SSBU_FAST_PRESENT=%s (0: legacy, 1: allow tearing, auto: at least twice frame_rate)\n",
+                mode < 0 ? "auto" : mode ? "1" : "0");
+    }
+    return fast_present_wanted(mode, display_present_sync(), display_fifo_tearfree_hz(), display_frame_rate());
+#else
+    (void)fast_present_wanted;
+    return 0;
+#endif
+}
 
 unsigned display_present_flags(void) {
     load();

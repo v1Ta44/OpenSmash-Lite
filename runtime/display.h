@@ -74,6 +74,7 @@ void display_set_shader_complete(int complete);
 /* The renderer says whether the swap chain can tear (for VRR); the flags each Present gets. */
 void display_set_tearing(int supported);
 unsigned display_present_flags(void);
+int display_fast_present(void);   /* Windows: allow immediate presentation on fast displays */
 /* `display` pacing cannot wait for the monitor's refreshes here (a laptop's panel is driven by the
  * processor's graphics while the game draws on the discrete card: IDXGIOutput_WaitForVBlank then
  * fails), or the monitor's rate is no multiple of the game's 60 frames a second (165 Hz: 2.75

@@ -36,6 +36,7 @@ void padusb_recalibrate(int port) { (void)port; }
 void padusb_set_switch(int on) { (void)on; }
 int padusb_rate(int port) { (void)port; return 0; }
 #elif defined _WIN32
+#include "pad.h"
 #include <setupapi.h>
 
 /* ---- Windows' libraries, loaded at run time (declared here: no DDK headers needed) ----------- */
@@ -374,6 +375,7 @@ static void adapter_report(Device *d, const UCHAR *p, int n) {
         }
     }
     ReleaseSRWLockExclusive(&usb_lock);
+    pad_poll_wake(0);   /* the complete 4-port report is visible before rumble I/O */
 }
 
 /* ---- the Switch 2 controller -------------------------------------------------------------- */
@@ -495,6 +497,7 @@ static void switch2_report(Device *d, const UCHAR *p, int n) {
         *(t ? &o->rt : &o->lt) = val > 32767 ? 32767 : val;
     }
     ReleaseSRWLockExclusive(&usb_lock);
+    pad_poll_wake(0);
 }
 
 /* ---- reading a device ------------------------------------------------------------------------ */

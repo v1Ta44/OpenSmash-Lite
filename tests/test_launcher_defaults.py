@@ -127,6 +127,9 @@ class LauncherDefaultsTests(unittest.TestCase):
         self.assertEqual(modes[cfg['mode']], self.table[('display.ini', 'window')])
         self.assertEqual(cfg['width'], self.table[('display.ini', 'width')])
         self.assertEqual(cfg['height'], self.table[('display.ini', 'height')])
+        # Queue depth isn't a launcher key. Both runtime defaults still have to agree.
+        self.assertEqual(cfg['latency'], '1')
+        self.assertEqual(cfg['latency'], self.display_ini['latency'])
         self.assertEqual(cfg['hide_cursor'], self.table[('display.ini', 'hide_cursor')])
         self.assertEqual(cfg['overlay'], self.table[('display.ini', 'overlay')])
         self.assertEqual(pacing[cfg['pacing']], self.table[('display.ini', 'pacing')])

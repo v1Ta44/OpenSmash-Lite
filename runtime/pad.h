@@ -17,6 +17,8 @@ typedef struct PadState {
 } PadState;
 
 void pad_start(void);                                     /* once; the first hid call does it */
+void pad_poll_wake(int release);                          /* 1: VI release, 0: new device report. Never waits. */
+int pad_poll_aligned(void);
 int pad_get(u32 slot, PadState *out);                     /* returns out->connected */
 int pad_keyboard_slot(void);                              /* the keyboard's slot, or -1 */
 /* The keyboard's keys (controllers.ini [keyboard]): binding i is console button i (0-15, NpadButton

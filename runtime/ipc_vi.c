@@ -13,12 +13,14 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
+#include <math.h>
 
 #include "ipc.h"
 #include "present.h"
 #include "display.h"
 #include "gpu.h"   /* (gpu_queue_mark / gpu_queue_wait) */
 #include "input_seq.h"
+#include "pad.h"
 #include "frame_hooks.h"   /* (SSBU_LAT_TRACE: the game's frame ends) */
 
 void test_fight_presented(void);   /* (hle_fight_test.c) SSBU_DEBUG_END's count of fight frames */
@@ -87,7 +89,7 @@ static int shown_slot = -1, shown_left;   /* (SSBU_LAT_TRACE: the slot shown, th
 static int speed_mode, report_draws;   /* SSBU_SPEED (not 1), SSBU_SEQ: decided at start */
 
 /* SSBU_LAT_TRACE=<file> (tests: tools/latency_trace.py): the times, in ms, of each refresh signalled to
- * the game ("R <the signal> <the refresh it is for>": low_latency holds the signal between), each frame it queues ("Q <ms> <logic frame> <fight on> <buffer> <the ring entry it draws into, hle_latency.c>"), each frame shown ("S <ms before
+ * the game ("R <signal> <refresh> <planned hold ms> <margin ms> <cumulative misses>"), each frame it queues ("Q <ms> <logic frame> <fight on> <buffer> <the ring entry it draws into, hle_latency.c>"), each frame shown ("S <ms before
  * the present> <ms after> <frames shown> <fight frame> <logic frame now> <the picture's logic frame> <1: known> <buffers still queued> <buffer>"),
  * player 1's first pad read of each logic frame ("I <ms> <logic frame>") and each change of player 1's buttons
  * as the game reads them ("P <ms> <frames shown> <fight frame> <buttons> <logic frame>").
@@ -423,12 +425,13 @@ static void show_fast(void) {
  * shown before is held too, and both are released together (ll_release_held); SSBU_LOW_LATENCY_HOLD=0: the signal only.
  * With low_latency the signal comes later than the refresh, by what the frame doesn't need: a frame
  * period less the longest release-to-queue time of the last 64 frames and a margin for the graphics
- * card (SSBU_LOW_LATENCY_MARGIN ms, default 4). The controller is read that much closer to the
+ * card (adaptive, or SSBU_LOW_LATENCY_MARGIN ms). The controller is read that much closer to the
  * refresh that shows the frame. The refresh count the game reads is the same, so its logic does not
  * change. A frame that was released late and then missed its refresh (nothing queued, or the card
  * still drawing it) turns the delay off for a second. Not with SSBU_SPEED or in a rollback's catch-up. */
 static LONG64 ll_freq, ll_spans[64], ll_draw_spans[64], ll_draw_at[64], ll_prev_release, ll_release, ll_margin;
 static int ll_next, ll_count, ll_draw_next, ll_draw_count, ll_backoff, ll_delayed;
+static int ll_adaptive, ll_update;
 static volatile LONG64 ll_late_frames, ll_delayed_frames, ll_delay_sum, ll_undrawn_frames;   /* (undrawn: of the late ones, a picture not drawn yet) */
 /* (kernel.c) the refreshes the game sees in a 60 Hz frame: display_tick_mult as the vsync thread last paced it, for
  * hle_frame_rate.c, rollback's fixed clock and its pads' sampling numbers */
@@ -437,8 +440,7 @@ extern volatile LONG rt_refresh_mult;
 static LONG64 qpc_now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
 
 /* ---- the GPU's time per frame shown (display.h: gpu_frame_time_push) --------------------------------------------
- * Measuring only (input-lag plan, section 5: low_latency's margin made adaptive later needs the card's real time, and
- * the only "drawn" mark here, gpu_queue's, is the CPU-side translation). The renderers time each presented frame's GPU
+ * The queue's "drawn" mark only times CPU-side translation. The renderers time each presented frame's GPU
  * work with timestamp queries - Direct3D 11 from the first command after the previous present to the present, Vulkan
  * each submission's command buffer - read back a few frames later without waiting, and hand it here; the last 120
  * frames' p50 / p95 go in low_latency's once-a-minute line. Vulkan with VK_EXT_calibrated_timestamps also gives the
@@ -542,22 +544,71 @@ static void ll_rb_kept(void) {   /* (QUEUE_BUFFER, under the queue's lock: a cat
     ll_rb_from = 0;
 }
 
+/* CPU queue and draw maxima already reserve the work to the submission. GPU timestamps
+ * overlap it (D3D's disjoint span even includes idle time). Reserve jitter, not a second
+ * whole frame. Calibrated submit-to-end and tick-to-end are overlapping spans too. */
+static double ll_guard_ms(double period, double w50, double w95, double t50, double t95, double a95) {
+    double guard = 0.9 + 0.10 * fmin(w95, period / 2) + 0.5 * (w95 - w50);
+    /* Calibrated tails include driver scheduling. Leave headroom for a late submit. */
+    if (t95 > 0) guard = fmax(guard, 1.5 + 0.5 * (t95 - t50));
+    guard = fmax(guard, 1.0 + fmax(a95, t95) - 0.70 * period);
+    return fmin(period, guard);
+}
+
+static void ll_update_margin(LONG64 period) {
+    /* Reuse the asynchronous query rings. No driver calls, no queue lock. */
+    double w50, w95, t50, t95, a50, a95;
+    int n = gpu_frame_ms_stats(&w50, &w95);
+    AcquireSRWLockShared(&gft_lock);
+    int nt = gft_pct(gft_tail, gft_ntail, &t50, &t95);
+    int na = gft_pct(gft_after, gft_nafter, &a50, &a95);
+    u64 total = gft_total;
+    ReleaseSRWLockShared(&gft_lock);
+    static u64 previous;
+    if (n < 32 || total == previous) {
+        ll_margin = ll_freq * 4 / 1000;
+    } else {
+        double ms = ll_guard_ms(1000.0 * period / ll_freq, w50, w95,
+                                nt >= 32 ? t50 : 0, nt >= 32 ? t95 : 0, na >= 32 ? a95 : 0);
+        LONG64 target = (LONG64)(ms * ll_freq / 1000);
+        /* Widen immediately, tighten by at most 0.25 ms every eight refreshes. */
+        LONG64 floor_ticks = ll_margin - ll_freq / 4000;
+        ll_margin = target < floor_ticks ? floor_ticks : target;
+    }
+    previous = total;
+}
+
 static LONG64 ll_delay(void) {   /* ticks to hold the signal past the refresh */
     if (!ll_freq) {
         LARGE_INTEGER f;
         QueryPerformanceFrequency(&f);
         ll_freq = f.QuadPart;
         const char *m = getenv("SSBU_LOW_LATENCY_MARGIN");
-        ll_margin = (LONG64)((m && atof(m) >= 0 ? atof(m) : 4.0) * ll_freq / 1000);
-        if (display_low_latency()) fprintf(stderr, "[display] low_latency: the game starts each frame as late as it can (margin %.1f ms)\n", (double)ll_margin * 1000 / ll_freq);
+        const char *a = getenv("SSBU_LOW_LATENCY_ADAPTIVE");
+        char *end = NULL;
+        double ms = m ? strtod(m, &end) : -1;
+        int fixed = m && end != m && !*end && ms >= 0 && ms <= 60000;
+        ll_adaptive = !fixed && !(a && *a == '0') && gpu_timestamps_on();
+#ifndef _WIN32
+        ll_adaptive = ll_adaptive && a && *a == '1';   /* unmeasured platforms opt in */
+#endif
+        ll_margin = (LONG64)((fixed ? ms : 4.0) * ll_freq / 1000);
+        if (display_low_latency()) fprintf(stderr, "[display] low_latency: %s margin %.2f ms (SSBU_LOW_LATENCY_MARGIN=4 for legacy timing)\n",
+                                          ll_adaptive ? "adaptive, initial" : "fixed", (double)ll_margin * 1000 / ll_freq);
     }
-    if (!display_low_latency() || speed_mode || ll_count < 16) return 0;
+    if (!display_low_latency() || speed_mode) return 0;
     /* (vrr: the present IS the refresh, so a start moved by a varying amount - which is what this delay is - shows as a
      * varying refresh interval. Frames start at the refresh instead, evenly spaced, which is what the display needs.) */
     if (display_pacing_vrr()) return 0;
     if (ll_backoff > 0) { ll_backoff--; return 0; }
+    LONG64 period = ll_freq / (60 * (LONG64)rt_refresh_mult);
     LONG64 most = 0;
+    queue_lock();
+    int count = ll_count;
     for (int i = 0; i < ll_count; i++) if (ll_spans[i] > most) most = ll_spans[i];
+    queue_unlock();
+    if (count < 16) return 0;
+    if (ll_adaptive && (ll_update++ & 7) == 0) ll_update_margin(period);
     {   /* (the draw spans of the last second only: a stall's span - a shader compile - would otherwise stay the maximum
          * while no new sample comes, the game a picture or two ahead, and keep the hold off) */
         LONG64 now = qpc_now();
@@ -576,7 +627,7 @@ static LONG64 ll_delay(void) {   /* ticks to hold the signal past the refresh */
         for (int i = 0; i < 16; i++) if (ll_rb_at[i] && now - ll_rb_at[i] < keep && ll_rb_spans[i] > most) most = ll_rb_spans[i];
         queue_unlock();
     }
-    LONG64 d = ll_freq / (60 * (LONG64)rt_refresh_mult) - most - ll_margin;   /* (a refresh's period: frame_rate's) */
+    LONG64 d = period - most - ll_margin;
     return d > ll_freq / 2000 ? d : 0;   /* (under half a millisecond: not worth it) */
 }
 
@@ -605,7 +656,9 @@ static int ll_hold_on(void) {
     return now;
 }
 static void ll_release_held(int shown_now) {   /* (the vsync thread, at the release: what show() and take_oldest left) */
+    pad_poll_wake(1);
     queue_lock();
+    if (ll_adaptive) ll_release = ll_prev_release = qpc_now();
     int any = ll_held != 0 || shown_now;
     for (int i = 0; i < SLOTS; i++)
         if ((ll_held >> i & 1) && queue.slots[i].state == ACQUIRED) queue.slots[i].state = FREE;
@@ -691,14 +744,21 @@ static DWORD WINAPI vsync_thread(LPVOID unused) {
             gft_refreshed(refresh_at);
             if (lat_tf) lat_tick_ms = lat_ms();
             LONG m = display_tick_mult();
-            if (m != rt_refresh_mult) { InterlockedExchange(&rt_refresh_mult, m); queue_lock(); ll_count = ll_next = ll_draw_count = ll_draw_next = 0; queue_unlock(); }   /* (low_latency measures again) */
+            if (m != rt_refresh_mult) { InterlockedExchange(&rt_refresh_mult, m); queue_lock(); ll_count = ll_next = ll_draw_count = ll_draw_next = ll_update = 0; queue_unlock(); }   /* (low_latency measures again) */
         }
         if (!fast && rb_vsync_skip > 0) { InterlockedDecrement(&rb_vsync_skip); InterlockedIncrement64(&rb_vsync_skipped); ll_prev_release = 0; continue; }
         int not_drawn = !fast && vi_ready_skip();   /* (SSBU_VI_READY=1: the oldest picture is not drawn yet: show nothing new) */
         LONG64 d = fast ? 0 : ll_delay();
         int hold = d > 0 && ll_hold_on();
+        LONG64 previous_release = ll_prev_release;
+        if (!fast && !hold) pad_poll_wake(1);
         queue_lock();
         int oldest = not_drawn ? -1 : take_oldest_held(hold);
+        /* Without a hold the game can dequeue as soon as this lock drops, even
+         * BEFORE present returns. Timing from the later signal charges a whole
+         * extra refresh to the next queue and can keep the hold off forever. */
+        int early_release = ll_adaptive && !fast && !hold && oldest >= 0;
+        if (early_release) ll_release = ll_prev_release = qpc_now();
         u64 draw_mark = !fast && oldest >= 0 ? ready_mark[oldest] : 0;
         /* (rollback, fast and nothing queued: wait for the game's next frame - up to 2 ms, then a refresh
          * all the same - rather than signal refreshes in a spin: thousands of them, each through the
@@ -711,10 +771,10 @@ static DWORD WINAPI vsync_thread(LPVOID unused) {
             if (woken) { queue_unlock(); continue; }
         }
         queue_unlock();
-        if (ll_prev_release && draw_mark && ll_freq && ready_on > 0) {
+        if (previous_release && draw_mark && ll_freq && ready_on > 0) {
             i64 dq = gpu_queue_done_qpc(draw_mark);
-            if (dq > ll_prev_release && dq - ll_prev_release < ll_freq) {
-                ll_draw_spans[ll_draw_next] = dq - ll_prev_release;
+            if (dq > previous_release && dq - previous_release < ll_freq) {
+                ll_draw_spans[ll_draw_next] = dq - previous_release;
                 ll_draw_at[ll_draw_next] = dq;
                 ll_draw_next = (ll_draw_next + 1) % 64;
                 if (ll_draw_count < 64) ll_draw_count++;
@@ -729,11 +789,17 @@ static DWORD WINAPI vsync_thread(LPVOID unused) {
                  * off and the buffer showed its old 3-frames-before picture. Off for a second, as for a late frame) */
                 int undrawn = ll_delayed && ready_on > 0 && (!vi_slot_drawn(oldest) || vi_ready_waited > ll_freq / 1000);
                 show_held(hold);
-                if (ll_delayed && show_waited > ll_freq / 1000) { ll_backoff = 60; ll_late_frames++; d = 0; }   /* (the card was still drawing it) */
+                int overrun = ll_adaptive && qpc_now() - tick >= ll_freq / (60 * (LONG64)rt_refresh_mult);
+                if (ll_delayed && (show_waited > ll_freq / 1000 || overrun)) { ll_backoff = 60; ll_late_frames++; d = 0; }
                 else if (undrawn) { ll_backoff = 60; ll_late_frames++; ll_undrawn_frames++; d = 0; }
             }
         } else if (!fast && ll_delayed) { ll_backoff = 60; if (not_drawn) ll_undrawn_frames++; ll_late_frames++; d = 0; }   /* (released late, and not queued in time) */
         /* (d was worked out before the show: a miss seen now releases this refresh at once, as before) */
+        if (ll_adaptive && ll_delayed && ll_backoff == 60) {
+            ll_margin += ll_freq / 1000;
+            if (ll_margin < ll_freq * 4 / 1000) ll_margin = ll_freq * 4 / 1000;
+            ll_update = 0;
+        }
         ll_delayed = d > 0;
         if (d) { ll_wait_until(tick + d); ll_delayed_frames++; ll_delay_sum += d; }
         if (hold) {
@@ -747,13 +813,15 @@ static DWORD WINAPI vsync_thread(LPVOID unused) {
                                  (long long)ll_delayed_frames, ll_delayed_frames ? (double)ll_delay_sum * 1000 / ll_freq / (double)ll_delayed_frames : 0.0,
                                  (long long)ll_late_frames, (long long)ll_undrawn_frames);
             if (ll_said) gft_say();
+            if (ll_said && ll_adaptive) fprintf(stderr, "[display] low_latency: adaptive margin now %.2f ms\n", 1000.0 * ll_margin / ll_freq);
             if (ll_said) fprintf(stderr, "[display] low_latency: the refresh signal waited for the frame end %llu times (%llu hit the 2 ms limit)\n", (unsigned long long)fe_waits, (unsigned long long)fe_timeouts);
             ll_said = GetTickCount64();
         }
         queue_lock();
-        ll_release = ll_prev_release = fast ? 0 : qpc_now();
+        if (!early_release && !(ll_adaptive && hold)) ll_release = ll_prev_release = fast ? 0 : qpc_now();
         queue_unlock();
-        if (lat_tf && !fast) lat_line("R %.3f %.3f\n", lat_ms(), lat_tick_ms);   /* (the signal; the refresh it is for: low_latency's hold between) */
+        if (lat_tf && !fast) lat_line("R %.3f %.3f %.3f %.3f %lld\n", lat_ms(), lat_tick_ms,
+                                       1000.0 * d / ll_freq, 1000.0 * ll_margin / ll_freq, (long long)ll_late_frames);
         kernel_signal_event(queue.vsync_event);
     }
 }

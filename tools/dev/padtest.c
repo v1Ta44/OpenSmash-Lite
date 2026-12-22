@@ -345,6 +345,13 @@ static PadState usb_player(int port) {
 
 static void test_usb(void) {
     load_text("");
+    CHECK(!pad_poll_aligned(), "timer only before input starts");
+    pad_poll_wake(1);   /* an early VI release does not initialize the devices */
+    poll_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    CHECK(pad_poll_aligned(), "alignment event ready");
+    pad_poll_wake(1);
+    CHECK(WaitForSingleObject(poll_event, 0) == WAIT_OBJECT_0 && InterlockedExchange(&poll_release, 0),
+          "VI requests a short follow-up");
     Device dev = {.kind = KIND_ADAPTER, .first = 4};
     UCHAR r[37] = {0x21};
     UCHAR *p1 = r + 1, *p3 = r + 1 + 18;
@@ -353,6 +360,9 @@ static void test_usb(void) {
     p3[0] = 0x20;                          /* port 3: a WaveBird */
     p3[3] = 130; p3[4] = p3[5] = p3[6] = 128; p3[7] = p3[8] = 20;
     adapter_report(&dev, r, sizeof r);
+    CHECK(WaitForSingleObject(poll_event, 0) == WAIT_OBJECT_0, "a full USB report wakes input");
+    CHECK(!poll_release, "USB does not request extra polls");
+    CHECK(WaitForSingleObject(poll_event, 0) == WAIT_TIMEOUT, "the wake resets automatically");
     CHECK(usb_ports[4].connected && !usb_ports[5].connected && usb_ports[6].connected && !usb_ports[7].connected, "ports 1 and 3");
     p1[1] = 0x01 | 0x80; p1[2] = 0x02 | 0x01;   /* A, up; Z, Start */
     p1[3] = 208; p1[4] = 48;                   /* the stick right and down, 80 from the centre */
@@ -368,10 +378,15 @@ static void test_usb(void) {
     o = usb_player(4);
     CHECK(o.buttons == (1ull << N_B | 1ull << N_X | 1ull << N_Y) && o.lt == 32767, "B X Y, L's click: %llx %d",
           (unsigned long long)o.buttons, o.lt);
+    CHECK(WaitForSingleObject(poll_event, 0) == WAIT_OBJECT_0, "two reports leave a wake pending");
+    CHECK(WaitForSingleObject(poll_event, 0) == WAIT_TIMEOUT, "reports coalesce");
     r[0] = 0x22;
     p1[1] = 0;
     adapter_report(&dev, r, sizeof r);
     CHECK(usb_player(4).buttons, "another report id leaves the ports alone");
+    CHECK(WaitForSingleObject(poll_event, 0) == WAIT_TIMEOUT, "unknown reports do not wake input");
+    CloseHandle(poll_event);
+    poll_event = NULL;
     r[0] = 0x21;
     p1[0] = 0;
     adapter_report(&dev, r, sizeof r);

@@ -23,8 +23,9 @@ class TearfreeFifoTests(unittest.TestCase):
     def test_wanted_mode_order(self):
         source = (ROOT / 'runtime/gpu_vk.c').read_text(encoding='utf-8')
         wanted = block(source, 'static VkPresentModeKHR wanted_mode(void) {', '\n}')
-        # vrr / SSBU_SPEED first, then the vblank-failed sync, mailbox, display's odd rate, then the new FIFO, then immediate
-        order = ['display_present_flags() & 0x200u', 'display_present_sync()', 'if (have_mailbox)', 'display_present_odd_rate()',
+        # Explicit tear-free wins over the automatic high refresh policy.
+        order = ['display_present_flags() & 0x200u', 'display_present_sync()', '!tearfree && have_immediate && display_fast_present()',
+                 'if (have_mailbox)', 'if (tearfree && display_frame_rate() == 60)', 'display_present_odd_rate()',
                  'display_fifo_tearfree()', 'have_immediate ? VK_PRESENT_MODE_IMMEDIATE_KHR']
         at = [wanted.index(token) for token in order]
         self.assertEqual(at, sorted(at))

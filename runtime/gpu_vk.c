@@ -1195,7 +1195,16 @@ static VkPresentModeKHR wanted_mode(void) {
     /* (`display` pacing cannot see this monitor's refreshes - its panel is another card's - or its rate is no multiple
      * of 60: the swap chain's own wait for the vblank, FIFO, paces the frames instead; tear-free either way) */
     if (display_present_sync()) return VK_PRESENT_MODE_FIFO_KHR;
+    static int tearfree = -1;
+    if (tearfree < 0) {
+        const char *e = getenv("SSBU_VK_TEARFREE");
+        tearfree = e && (*e == '1' || *e == '2');
+        fprintf(stderr, "[vulkan] SSBU_VK_TEARFREE=%s (1: mailbox or FIFO, 0: allow immediate)\n",
+                tearfree ? "on" : "off");
+    }
+    if (!tearfree && have_immediate && display_fast_present()) return VK_PRESENT_MODE_IMMEDIATE_KHR;
     if (have_mailbox) return VK_PRESENT_MODE_MAILBOX_KHR;   /* clock / display pacing: the newest frame at the next refresh */
+    if (tearfree && display_frame_rate() == 60) return VK_PRESENT_MODE_FIFO_KHR;
     if (display_present_odd_rate()) return VK_PRESENT_MODE_FIFO_KHR;   /* (tear-free at 144/165 Hz without mailbox: gpu_display.c) */
     /* (#691: no mailbox - AMD's and Intel's drivers - on a borderless / full-screen window and a monitor faster than the
      * frame rate: FIFO, tear-free; immediate tore there. gpu_display.c display_fifo_tearfree) */
@@ -1276,7 +1285,9 @@ static int make_swapchain(void) {
     if (told_w != swap_w || told_h != swap_h || told_mode != present_mode) {
         /* (#691: why a card without mailbox presents as it does - the support question "it tears in full screen") */
         const char *why = "";
-        if (!have_mailbox && !(display_present_flags() & 0x200u) && !display_present_sync())
+        if (present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR && display_fast_present())
+            why = " (fast presentation, may tear; SSBU_VK_TEARFREE=1 for mailbox or FIFO)";
+        else if (!have_mailbox && !(display_present_flags() & 0x200u) && !display_present_sync())
             why = present_mode == VK_PRESENT_MODE_FIFO_KHR && display_fifo_tearfree() ? " (no mailbox on this card: FIFO, tear-free, the monitor is faster than the frame rate)"
                 : present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? " (no mailbox on this card: immediate; tear-free in a window, may tear borderless or full screen at a monitor no faster than the frame rate)"
                 : "";
@@ -7250,7 +7261,7 @@ static const GfxBackend *start_backend(char *why, size_t size, int automatic, in
      * which starts each frame as late as it can. */
     nframes = (u32)display_latency();
     if (nframes < 2) {
-        fprintf(stderr, "[vulkan] latency = %u in display.ini: 2 frames in flight (with 1 the CPU and the GPU would wait for each other every frame)\n", nframes);
+        fprintf(stderr, "[vulkan] latency = %u: 2 frames in flight (1 serializes CPU/GPU; SSBU_LATENCY=3 for legacy)\n", nframes);
         nframes = 2;
     }
     if (nframes > MAX_FRAMES) nframes = MAX_FRAMES;
