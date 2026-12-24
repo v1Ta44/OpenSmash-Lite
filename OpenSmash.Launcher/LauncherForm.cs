@@ -133,7 +133,7 @@ namespace OpenSmash.Launcher
         int _updateBehind;
 
         // While any of these run, Play is greyed out so two jobs cannot overlap.
-        bool Busy => _modsBusy || _setupModding || _pluginBuildUi || _loadOn || _startingPlay || _newModsBusy
+        bool Busy => _libraryWorking || _modsBusy || _setupModding || _pluginBuildUi || _loadOn || _startingPlay || _newModsBusy
             || _updateApplying || _marketplaceInstalling.Count > 0 || _maintenanceBuildUi || _shaderClearing || ArenaPlayBusy;
 
         bool _rebuildPrompt;
@@ -214,6 +214,7 @@ namespace OpenSmash.Launcher
             UiLocale.Changed += OnUiLanguageChanged;
             Disposed += (_, _) => UiLocale.Changed -= OnUiLanguageChanged;
             _buildDir = buildDir;
+            _saves = new SaveLibrary(repo, LibraryGameRunning);
             _modsDir = Path.Combine(repo, "mods");
             LoadInstantMods();
             _skylineDir = Path.Combine(repo, "sd", "atmosphere", "contents", "01006A800016E000");
@@ -290,6 +291,7 @@ namespace OpenSmash.Launcher
             KeyDown += OnKeyDown;
             FormClosing += (s, e) => 
             { 
+                if (_libraryWorking) { e.Cancel = true; return; }
                 _playPrepCancel?.Cancel();
                 if (_playPrepProcess != null && !_playPrepProcess.HasExited)
                 {
@@ -1646,6 +1648,9 @@ namespace OpenSmash.Launcher
                                 About = GetString(m, "about"),
                                 Online = GetString(m, "online"),
                                 NewSlots = m.TryGetProperty("new_slots", out var ns) && ns.ValueKind == JsonValueKind.True,
+                                Slots = m.TryGetProperty("slots", out var slots) ? slots.Deserialize<Dictionary<string, string[]>>() ?? new() : new(),
+                                Fighters = m.TryGetProperty("fighters", out var fighters) ? fighters.Deserialize<Dictionary<string, string>>() ?? new() : new(),
+                                Linked = m.TryGetProperty("linked", out var linked) ? linked.Deserialize<string[]>() ?? [] : [],
                                 Code = GetString(m, "code"),
                                 Pick = m.TryGetProperty("pick", out var pk) && pk.ValueKind == JsonValueKind.True,
                                 Variant = GetString(m, "variant"),
@@ -1697,23 +1702,25 @@ namespace OpenSmash.Launcher
                 }
                 catch { }
             }
-            if (_sel > ModActionCount + _modLines.Count - 1) _sel = Math.Max(0, ModActionCount + _modLines.Count - 1);
             Invalidate();
         }
 
         void BuildModLines()
         {
+            IndexCostumes();
             var lines = new List<ModLine>();
             var seen = new HashSet<string>();
+            var groups = _mods.ToLookup(m => m.Group);
             foreach (var m in _mods)
             {
-                if (string.IsNullOrEmpty(m.Group))
+                if (FilteringMods && !_visibleMods.Contains(m.Name)) continue;
+                if (string.IsNullOrEmpty(m.Group) || FilteringMods)
                 {
-                    lines.Add(DetailLine(m, string.IsNullOrEmpty(m.Title) ? m.Name : m.Title, m.Name));
+                    lines.Add(DetailLine(m, string.IsNullOrEmpty(m.Title) || !string.IsNullOrEmpty(m.Group) ? m.Name : m.Title, m.Name));
                     continue;
                 }
                 if (!seen.Add(m.Group)) continue;
-                var parts = _mods.Where(x => x.Group == m.Group).ToArray();
+                var parts = groups[m.Group].ToArray();
                 int on = parts.Count(p => p.Enabled);
                 string worst = parts.Select(p => p.Online).FirstOrDefault(o => o == "unsafe")
                     ?? parts.Select(p => p.Online).FirstOrDefault(o => o == "caution")
@@ -1778,6 +1785,7 @@ namespace OpenSmash.Launcher
             }
             foreach (var line in lines) line.RowH = ModLineHeight(line);
             _modLines = lines;
+            if (_view == "mods") _sel = Math.Min(_sel, ModActionCount + lines.Count - 1);
             if (_openDropdownKey != null && _openDropdownKey.StartsWith("modpick:")
                 && !_modLines.Any(l => l.Pick && "modpick:" + l.GroupKey == _openDropdownKey))
                 _openDropdownKey = null;
@@ -1813,11 +1821,10 @@ namespace OpenSmash.Launcher
 
         static int ModLineHeight(ModLine m)
         {
-            int h = 22 + 22;
+            int h = 32;
             if (!string.IsNullOrEmpty(m.Sub)) h += 18;
             if (m.HasChips || !string.IsNullOrEmpty(m.Meta)) h += 26;
-            if (!string.IsNullOrEmpty(m.About)) h += 44;
-            return Math.Max(68, h + 16);
+            return Math.Max(64, h + 10);
         }
 
         // ---- Storage: where dump\ and build\ live (tools/data_location.py), and moving them to another drive ----
@@ -1886,11 +1893,11 @@ namespace OpenSmash.Launcher
             StartShaders("medium");
         }
 
-        int OsMods(string[] args, Action<string> onLine = null)
+        int OsMods(string[] args, Action<string>? onLine = null, string? input = null)
         {
             var all = new List<string> { Path.Combine(_repo, "tools", "os_mods.py") };
             all.AddRange(args);
-            int code = RunPython(all.ToArray(), out string output, onLine);
+            int code = RunPython(all.ToArray(), out string output, onLine, input);
             ModManagerProcess.ValidateResult(code, output);
             return code;
         }
@@ -2541,6 +2548,9 @@ namespace OpenSmash.Launcher
         // View switching
         void GoView(string name, bool record = true)
         {
+            if (_libraryWorking) return;
+            ResetLibraryAction();
+            EndModSearch();
             if (record && name != _view)
             {
                 if (name == "home") _navBack.Clear();
@@ -2560,6 +2570,7 @@ namespace OpenSmash.Launcher
             }
             
             if (name == "mods" || name == "setup_modding") UpdateMods();
+            if (name == "saves") ReadSaves();
             if (name is "settings" or "play") { if (!_settingsLoaded) ReadSettings(); else ReloadSettingsIfChanged(); }
 
             // The marketplace caches what is installed (plugins, loaders, mods) so its
@@ -2675,6 +2686,7 @@ namespace OpenSmash.Launcher
 
         void OnMouseDown(object sender, MouseEventArgs e)
         {
+            if (_modSearch?.Visible == true) EndModSearch();
             if (e.Button == MouseButtons.Left)
             {
                 string id = HitAt(e.X, e.Y);
@@ -2776,6 +2788,7 @@ namespace OpenSmash.Launcher
 
         void OnMouseWheel(object sender, MouseEventArgs e)
         {
+            if (_view == "saves") { ScrollSaves(-Math.Sign(e.Delta)); return; }
             if (_view == "mods")
             {
                 if (_openDropdownKey != null && _openDropdownKey.StartsWith("modpick:"))
@@ -2943,6 +2956,7 @@ namespace OpenSmash.Launcher
                 if (e.KeyCode == Keys.Escape) { GoBack(); e.SuppressKeyPress = true; }
                 return;
             }
+            if (LibraryKey(e)) { e.SuppressKeyPress = true; return; }
             if (_view == "play") PlayKey(e);
             else if (_view == "home")
             {
@@ -3054,6 +3068,7 @@ namespace OpenSmash.Launcher
         // Actions
         void ActivateHit(string id)
         {
+            if (_libraryWorking && id != "min") return;
             if (_openDropdownKey != null && _openDropdownKey.StartsWith("modpick:") && !id.StartsWith("modpick:"))
                 _openDropdownKey = null;
             if (ActivateNoticeHit(id)) return;   // (LauncherForm.Notices.cs)
@@ -3062,6 +3077,7 @@ namespace OpenSmash.Launcher
             if (ActivatePlayHit(id)) return;   // (LauncherForm.PlayMenu.cs)
             if (ActivateArenaHit(id)) return;   // (LauncherForm.Arena.cs: the RANKED card's buttons)
             if (ActivateNavHit(id)) return;
+            if (ActivateLibraryHit(id)) return;
             if (id.StartsWith("menu:"))
             {
                 int i = int.Parse(id.Substring(5));
@@ -3233,6 +3249,7 @@ namespace OpenSmash.Launcher
             {
                 int row = int.Parse(id.Substring(7));
                 int index = row - ModActionCount;
+                if (_slotMod != null && row != _sel) ResetLibraryAction();
                 if (row == _sel && index >= 0 && index < _modLines.Count)
                 {
                     var line = _modLines[index];
@@ -4896,7 +4913,7 @@ namespace OpenSmash.Launcher
 
         int RunPython(string[] args, out string output) => RunPython(args, out output, null);
 
-        int RunPython(string[] args, out string output, Action<string> onLine)
+        int RunPython(string[] args, out string output, Action<string>? onLine, string? input = null)
         {
             var sb = new StringBuilder();
             var psi = new ProcessStartInfo
@@ -4905,6 +4922,7 @@ namespace OpenSmash.Launcher
                 WorkingDirectory = _repo,
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                RedirectStandardInput = input != null,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8,
@@ -4926,6 +4944,11 @@ namespace OpenSmash.Launcher
                 p.ErrorDataReceived += (_, e) => Take(e.Data);
                 p.BeginOutputReadLine();
                 p.BeginErrorReadLine();
+                if (input != null)
+                {
+                    using var stdin = p.StandardInput;
+                    stdin.Write(input);
+                }
                 p.WaitForExit();
                 lock (sb) output = sb.ToString();
                 return p.ExitCode;
@@ -5909,6 +5932,11 @@ namespace OpenSmash.Launcher
 
     class ModInfo
     {
+        public Dictionary<string, string[]> Slots = new();
+        public Dictionary<string, string> Fighters = new();
+        public string[] Linked = [];
+        public IEnumerable<(string Fighter, string Slot)> Keys => Slots.SelectMany(k => k.Value.Select(v => (k.Key, v)));
+        public string CostumeText => string.Join(" / ", Slots.Select(k => Fighters.GetValueOrDefault(k.Key, k.Key) + " " + string.Join(", ", k.Value)));
         public string Name;
         public string Title;
         public long Size;

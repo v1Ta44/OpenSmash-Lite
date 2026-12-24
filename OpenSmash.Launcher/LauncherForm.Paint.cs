@@ -173,6 +173,7 @@ namespace OpenSmash.Launcher
                 case "brand":
                 case "nav:home": GoView("home"); return true;
                 case "nav:mods": GoView("mods"); return true;
+                case "nav:saves": GoView("saves"); return true;
                 case "nav:settings": GoView("settings"); return true;
                 case "nav:competitive": GoView("competitive"); return true;
                 case "nav:back": GoBack(); return true;
@@ -539,6 +540,7 @@ namespace OpenSmash.Launcher
             switch (_view)
             {
                 case "mods": PaintMods(g, W, H); break;
+                case "saves": PaintSaves(g, W, H); break;
                 case "mods_browser": PaintModsBrowser(g, W, H); break;
                 case "setup_modding": PaintSetupModding(g, W, H); break;
                 case "settings": PaintSettings(g, W, H); break;
@@ -616,9 +618,9 @@ namespace OpenSmash.Launcher
             if (playEnabled) AddHit("nav:play", ctaX, cy - chh / 2, cw, chh);
 
             // Section links with the red skewed underline
-            string active = _view == "play" ? "" : _view == "home" ? "nav:home" : _view == "settings" || _view == "yuzu" || _view == "remap" ? "nav:settings" : "nav:mods";
+            string active = _view == "saves" ? "nav:saves" : _view == "play" ? "" : _view == "home" ? "nav:home" : _view == "settings" || _view == "yuzu" || _view == "remap" ? "nav:settings" : "nav:mods";
             float lx = ctaX - 8 * s;
-            var links = new[] { ("nav:settings", "SETTINGS"), ("nav:mods", "MODS"), ("nav:home", "HOME") };
+            var links = new[] { ("nav:settings", "SETTINGS"), ("nav:saves", "SAVES"), ("nav:mods", "MODS"), ("nav:home", "HOME") };
             foreach (var (id, label) in links)
             {
                 float tw = Theme.TextWidth(g, label, cf, csp), bw = tw + 24 * s;
@@ -1172,8 +1174,8 @@ namespace OpenSmash.Launcher
         int ModActionCount => 4;
         static readonly string[] ModActionIds = { "act:browse", "act:setup", "act:check", "act:share" };
         string ModActionId(int index) => ModActionIds[Math.Clamp(index, 0, ModActionIds.Length - 1)];
-        float ModListTop => 368 * _s;
-        float ModListView => Math.Max(68f, (ClientSize.Height - 118 * _s - ModListTop) / _s);
+        float ModListTop => 300 * _s;
+        float ModListView => Math.Max(68f, (ClientSize.Height - (LibraryFooterOpen ? 162 : 118) * _s - ModListTop) / _s);
 
         void EnsureModVisible()
         {
@@ -1181,11 +1183,11 @@ namespace OpenSmash.Launcher
             int row = _sel - ModActionCount;
             if (row < 0 || row >= _modLines.Count) return;
             float y = 0;
-            for (int i = 0; i < row; i++) y += _modLines[i].RowH;
+            for (int i = 0; i < row; i++) y += ModRowHeight(i);
             float view = ModListView;
             if (y < _modScroll) _modScroll = (int)y;
-            else if (y + _modLines[row].RowH > _modScroll + view)
-                _modScroll = (int)Math.Ceiling(y + _modLines[row].RowH - view);
+            else if (y + ModRowHeight(row) > _modScroll + view)
+                _modScroll = (int)Math.Ceiling(y + ModRowHeight(row) - view);
         }
 
         void PaintMods(Graphics g, int W, int H)
@@ -1193,24 +1195,13 @@ namespace OpenSmash.Launcher
             float s = _s, x = Gutter * s, cw = W - 2 * x;
             PaintSectionHead(g, "02 / MODS", "MODS");
 
-            float cardY = ContentTop * s, cardH = 128 * s, gap = 16 * s;
-            int cards = ModActionCount;
-            float cardW = (cw - gap * (cards - 1)) / cards;
-            PaintCard(g, "act:browse", x, cardY, cardW, cardH, 0, _keys && _sel == 0,
-                "GAMEBANANA", Theme.Text, Theme.Bg, "BROWSE MODS", "Find and install mods from GameBanana.");
-            PaintCard(g, "act:setup", x + (cardW + gap), cardY, cardW, cardH, 1, _keys && _sel == 1,
-                "TRAINING", Theme.Text, Theme.Bg, "TRAINING & PLUGINS", "Manage Training Modpack and core plugins.");
-            // (TRLLZR's mod manager ideas, NOTICE.md: conflicts, updates, shared lists - tools/os_mods.py)
-            PaintCard(g, "act:check", x + 2 * (cardW + gap), cardY, cardW, cardH, 2, _keys && _sel == 2,
-                "CHECK", Theme.Text, Theme.Bg, "CONFLICTS & UPDATES", "Files two mods both change, and newer versions on GameBanana.");
-            PaintCard(g, "act:share", x + 3 * (cardW + gap), cardY, cardW, cardH, 3, _keys && _sel == 3,
-                "SHARE", Theme.Text, Theme.Bg, "MOD LIST", "Save your mods as a list, or install a friend's list.");
+            PaintModTools(g, x, cw);
 
             // List. _modScroll is a pixel offset in unscaled units; rows grow when they carry a description.
             float top = ModListTop;
             float view = ModListView;
             float content = 0;
-            foreach (var line in _modLines) content += line.RowH;
+            for (int i = 0; i < _modLines.Count; i++) content += ModRowHeight(i);
             int maxScroll = (int)Math.Max(0, content - view);
             if (_modScroll > maxScroll) _modScroll = maxScroll;
             float sizeR = x + cw - 128 * s, typeX = x + cw - 96 * s;
@@ -1218,15 +1209,15 @@ namespace OpenSmash.Launcher
                 var st = PushReveal(g, 2);
                 var hf = FM(11 * s);
                 float sp = 11 * s * 0.16f;
-                int packages = _mods.Select(m => string.IsNullOrEmpty(m.Group) ? "m:" + m.Name : "g:" + m.Group).Distinct().Count();
-                Theme.Label(g, $"INSTALLED  ({packages})", hf, A(Theme.Dim), x, top - 26 * s, 20 * s, sp);
+                Theme.Label(g, UiLocale.Format(FilteringMods ? "RESULTS  ({0})" : "INSTALLED  ({0})", _visibleMods.Count), hf, A(Theme.Dim), x, top - 26 * s, 20 * s, sp);
+                Theme.Label(g, "Fighter / slot", hf, A(Theme.Dim), typeX - 320 * s, top - 26 * s, 20 * s, sp);
                 Theme.Label(g, "FILES", hf, A(Theme.Dim), 0, top - 26 * s, 20 * s, sp, StringAlignment.Far, sizeR);
                 Theme.Label(g, "ON", hf, A(Theme.Dim), typeX, top - 26 * s, 20 * s, sp);
                 HLine(g, x, x + cw, top);
                 PopFade(g, st);
             }
 
-            if (_mods.Count == 0 && _modsChecked)
+            if (_mods.Count == 0 && _modsChecked && !FilteringMods)
             {
                 var st = PushReveal(g, 3);
                 var path = TextPath("NO MODS YET.", 46 * s);
@@ -1249,7 +1240,7 @@ namespace OpenSmash.Launcher
             for (int i = 0; i < _modLines.Count; i++)
             {
                 var m = _modLines[i];
-                float rowUnscaled = m.RowH;
+                float rowUnscaled = ModRowHeight(i);
                 float topUnscaled = yAcc - _modScroll;
                 yAcc += rowUnscaled;
                 if (topUnscaled + rowUnscaled < 0) continue;
@@ -1267,7 +1258,7 @@ namespace OpenSmash.Launcher
                 float shift = 10 * s * e;
                 float indent = m.Child ? 36 * s : 0;
                 float thumb = m.Child ? 0 : 46 * s;
-                float tx = x + 14 * s + indent + shift;
+                float tx = x + 52 * s + indent + shift;
                 if (m.Header)
                 {
                     float cy = ry + rowH / 2, ca = 5 * s;
@@ -1301,7 +1292,10 @@ namespace OpenSmash.Launcher
                 float pickGap = m.Pick ? 14 * s : 0;
                 float filesRight = m.Pick ? typeX - pickW - pickGap - 8 * s : sizeR;
                 bool detailed = m.HasChips || !string.IsNullOrEmpty(m.About) || !string.IsNullOrEmpty(m.Meta) || !string.IsNullOrEmpty(m.Sub);
-                float textW = Math.Max(40 * s, filesRight - tx - 108 * s);
+                var costume = CostumeFor(m);
+                float textW = Math.Max(40 * s, (costume == null ? filesRight - 108 * s : typeX - 340 * s) - tx);
+                var textClip = g.Save();
+                g.SetClip(new RectangleF(tx, ry, textW, rowH), CombineMode.Intersect);
                 if (!detailed)
                     Theme.DrawText(g, m.Title, FB(15 * s, sel), A(m.Enabled || m.Mixed ? Theme.Text : Theme.Dim), tx, ry, textW, rowH, localize: false);
                 else
@@ -1342,11 +1336,12 @@ namespace OpenSmash.Launcher
                         if (m.Skipped > 0) Chip(m.Skipped + " NOT LOADED", Color.FromArgb(56, 255, 59, 48), Theme.Bad);
                         ty += 26 * s;
                     }
-                    if (!string.IsNullOrEmpty(m.About))
+                    if (sel && !string.IsNullOrEmpty(m.About))
                         Theme.DrawWrapped(g, m.About, FB(12 * s), A(Theme.Muted), tx, ty, textW, 42 * s);
                 }
+                g.Restore(textClip);
                 if (!m.Header)
-                    Theme.Label(g, (m.Files + " FILES").ToUpperInvariant(), FM(12 * s), A(Theme.Dim), 0, ry, rowH, 0, StringAlignment.Far, filesRight);
+                    Theme.Label(g, UiLocale.Format("{0} FILES", m.Files), FM(12 * s), A(Theme.Dim), 0, ry, rowH, 0, StringAlignment.Far, filesRight);
                 string toggle = m.Mixed ? "MIX" : m.Enabled ? "ON" : "OFF";
                 float tw = 64 * s, txx = typeX, tyy = ry + (rowH - 24 * s) / 2;
                 if (m.Pick && m.Variants.Length > 0)
@@ -1388,6 +1383,7 @@ namespace OpenSmash.Launcher
                     float hitRight = m.Pick ? filesRight - 8 * s : typeX - 8 * s;
                     AddHit(id, x, hitTop, Math.Max(8 * s, hitRight - x), hitH);
                     if (m.Header) AddHit("modopen:" + i, x, hitTop, typeX - x - 8 * s, hitH);
+                    PaintModControls(g, i, m, costume, x, ry, rowH, typeX, hitTop, hitH);
                     float toggleTop = Math.Max(tyy, top), toggleH = Math.Min(tyy + 24 * s, listBottom) - toggleTop;
                     if (toggleH > 0) AddHit("modtoggle:" + i, txx, toggleTop, tw + 8 * s, toggleH);
                 }
@@ -1415,6 +1411,10 @@ namespace OpenSmash.Launcher
             else
                 _modMaxScroll = 0;
 
+            if (_modLines.Count == 0 && FilteringMods)
+                Theme.DrawText(g, "No matching mods.", FB(16 * s), A(Theme.Muted), x, top + 12 * s, cw, 50 * s);
+            if (PaintLibraryFooter(g, W, H)) return;
+
             // Actions
             {
                 var st = PushReveal(g, 5);
@@ -1432,6 +1432,7 @@ namespace OpenSmash.Launcher
                     if (enabled) AddHit(id, bx, by, bw, bh);
                     bx += bw + 10 * s;
                 }
+                Theme.DrawText(g, _libraryNote, FB(13 * s), A(Theme.Muted), bx, by, x + cw - bx, bh, StringAlignment.Far);
                 PopFade(g, st);
             }
         }

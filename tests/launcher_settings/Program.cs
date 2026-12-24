@@ -53,6 +53,8 @@ static partial class Tests
                 Console.WriteLine($"{count} checks passed");
                 return 0;
             }
+            LibraryChecks(Path.Combine(root, "library"));
+            if (args.SequenceEqual(new[] { "--library" })) return 0;
             Lobby();
             SetupReportChecks(Path.Combine(root, "setup reports"));   // (v0.5.5: SetupReportTests.cs)
             OnlineRules(Path.Combine(root, "online"));

@@ -2,6 +2,9 @@
 """What the OpenSmash launcher asks the OpenSmash mod manager to do.
 
     os_mods.py status
+    os_mods.py inventory                      quick local list including costume slots
+    os_mods.py batch enable|disable           JSON array of mod names on stdin
+    os_mods.py reslot <folder> c00 c01        move a standard costume, keeping a backup
     os_mods.py enable|disable|remove <folder>   (":code_patches": ARCropolis' code patches, enable/disable only)
     os_mods.py switch <folder>|--all on|off   the game's settings menu: mods.json only, applied at the next start
     os_mods.py remove-id <gamebanana id>
@@ -27,6 +30,11 @@ its own code. status lists them as a mod named ":code_patches", for the launcher
 """
 import json
 import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import tempfile
 import subprocess
 import sys
 import time
@@ -147,6 +155,7 @@ def annotate(tree, m):
     import describe
     import packs
     try:
+        m.update(costume_info(folder, describe))
         m["about"] = describe.describe(folder) or ""
     except Exception:
         m["about"] = ""
@@ -321,12 +330,166 @@ def fetch_plugins(tree, every, log):
                 raise
 
 
+def costume_info(folder, describe):
+    costumes, _ = describe.scan(folder)
+    slots = {who: [f"c{s:02d}" for s in sorted(numbers)] for who, numbers in costumes.items()}
+    linked = next((list(group) for group in mods.LINKED if set(slots).intersection(group)), list(slots))
+    return dict(slots=slots, fighters={k: describe.FIGHTERS.get(k, k) for k in slots}, linked=linked)
+
+
+def inventory(tree):
+    """Local-only list for bulk switches, without thumbnail downloads or plugin probes."""
+    describe = _describe()
+    state = tree.load()
+    rows = []
+    for name in state["order"]:
+        entry = state["mods"][name]
+        rows.append(dict(name=name, enabled=bool(entry.get("enabled")), title=entry.get("title") or "",
+                         **costume_info(os.path.join(tree.mods, name), describe)))
+    return rows
+
+
+def _slot_path(path, old, new):
+    # Keep texture names inside a model directory intact. Models reference those by name.
+    if path.lower().startswith(("fighter/", "effect/fighter/", "sound/")):
+        return re.sub(r"(?i)([/_])" + old + r"(?=[/+. _]|$)", r"\g<1>" + new, path, count=1)
+    if re.match(r"(?i)ui/replace(?:_patch)?/chara/", path):
+        return re.sub("_" + old[1:] + r"(?=[+.][^/]+$)", "_" + new[1:], path)
+    return path
+
+
+def _slot_config(value, old, new):
+    if isinstance(value, list):
+        return [_slot_config(v, old, new) for v in value]
+    if isinstance(value, dict):
+        result = {_slot_path(k, old, new): _slot_config(v, old, new) for k, v in value.items()}
+        if len(result) != len(value):
+            raise mods.Error("The target slot already has an entry in config.json.")
+        return result
+    return _slot_path(value, old, new) if isinstance(value, str) else value
+
+
+def _patch_slot_text(src, dest, old, new, fighters):
+    raw = src.read_bytes()
+    encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+    text = raw.decode(encoding)
+    if src.suffix.lower() == ".xmsbt":
+        pattern = r'(\blabel=["\x27]nam_\w+_)' + old[1:] + r'(?=_(?:' + "|".join(map(re.escape, fighters)) + r')[_"\x27])'
+        changed = re.sub(pattern, r"\g<1>" + new[1:], text)
+    else:
+        if "color_start_index" in text:
+            raise mods.Error("Custom character definitions cannot be moved automatically.")
+        pattern = r'(<byte\s+hash="n)' + old[1:] + r'(_index">)' + str(int(old[1:])) + r'(?=</byte>)'
+        changed = re.sub(pattern, r"\g<1>" + new[1:] + r"\g<2>" + str(int(new[1:])), text)
+    dest.write_bytes(changed.encode(encoding))
+
+
+def _check_slot_link(path):
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise mods.Error("Cannot move a mod containing links.")
+
+
+def _stage_costume(folder, stage, old, new, fighters):
+    def fail(error):
+        raise error
+
+    for root, dirs, files in os.walk(folder, onerror=fail):
+        for leaf in dirs + files:
+            src = Path(root, leaf)
+            _check_slot_link(src)
+            rel = src.relative_to(folder).as_posix()
+            dest = stage / _slot_path(rel, old, new)
+            if leaf in dirs:
+                dest.mkdir(exist_ok=False)
+                continue
+            if dest.exists():
+                raise mods.Error("The target slot already has files.")
+            key = rel.lower()
+            if key == "config.json":
+                cfg = json.loads(src.read_text(encoding="utf-8-sig"))
+                if cfg.get("new-dir-infos") or cfg.get("new-dir-infos-base") or cfg.get("new-fighters"):
+                    raise mods.Error("Extended slots and custom characters cannot be moved automatically.")
+                dest.write_text(json.dumps(_slot_config(cfg, old, new), indent=2), encoding="utf-8")
+            elif (key.startswith("ui/message/") and key.endswith(".xmsbt")) or key.endswith("/ui_chara_db.prcxml"):
+                _patch_slot_text(src, dest, old, new, fighters)
+            elif key.endswith((".nro", "/ui_chara_db.prc", "/ui_chara_db.prcx")) or key == "reslot.toml":
+                raise mods.Error("This mod uses a plugin or custom slot data.")
+            else:
+                shutil.copy2(src, dest)
+
+
+def move_costume(tree, name, old, new, log):
+    """Stage a whole mod, swap it for ARCropolis, and retain the original outside the mod index."""
+    describe = _describe()
+    if old == new or not all(re.fullmatch("c0[0-7]", s) for s in (old, new)):
+        raise mods.Error("Choose two different standard slots (c00–c07).")
+    rows = inventory(tree)
+    item = next((r for r in rows if r["name"] == name), None)
+    if not item or not any(old in slots for slots in item["slots"].values()):
+        raise mods.Error("The original slot was not found. Refresh the list.")
+    fighters = set(item["slots"])
+    linked = set(item["linked"])
+    if (len(fighters) > 1 and not any(fighters <= set(group) for group in mods.LINKED)
+            or describe.KIRBY_HAT in fighters):
+        raise mods.Error("Move only one fighter or a linked team at a time.")
+    for row in rows:
+        if row is item or row["enabled"]:
+            if any(new in row["slots"].get(who, []) for who in linked):
+                raise mods.Error(f'{new} — {row["name"]}')
+    folder = Path(tree.mods, name)
+    _check_slot_link(folder)
+    if mods.find_roots(str(folder)) != [str(folder)]:
+        raise mods.Error("Nested mod packs cannot be moved automatically.")
+    backups = Path(tree.mods, ".slot-backups")
+    backups.mkdir(exist_ok=True)
+    _check_slot_link(backups)
+    work = Path(tempfile.mkdtemp(prefix=f"{old}-{new}-", dir=backups))
+    backup = work / name
+    stage = work / ".staging"
+    stage.mkdir()
+    try:
+        _stage_costume(folder, stage, old, new, linked)
+        expected = {k: {int((new if s == old else s)[1:]) for s in v} for k, v in item["slots"].items()}
+        if describe.scan(str(stage))[0] != expected:
+            raise mods.Error("Could not verify the new costume layout.")
+        folder.rename(backup)
+        try:
+            stage.rename(folder)
+            if item["enabled"]:
+                mods.apply(tree, log)
+        except BaseException:
+            if folder.exists() and not stage.exists():
+                folder.rename(stage)
+            backup.rename(folder)
+            raise
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
+        if not any(work.iterdir()):
+            work.rmdir()
+    return str(backup)
+
+
 def main(argv):
     tree = mods.Tree(ROOT)
     cmd = argv[1] if len(argv) > 1 else "status"
     try:
         if cmd == "status":
             return status(tree)
+        if cmd in ("inventory", "reslot"):
+            if cmd == "inventory":
+                return result(True, mods=inventory(tree))
+            if len(argv) != 5:
+                raise mods.Error("reslot <folder> <from> <to>")
+            return result(True, backup=move_costume(tree, *argv[2:], log))
+        if cmd == "batch":
+            names = json.load(sys.stdin)
+            if (len(argv) != 3 or argv[2] not in ("enable", "disable") or not isinstance(names, list)
+                    or not names or any(not isinstance(n, str) or n in (CODE, "--all") for n in names)):
+                raise mods.Error("Select installed mods to enable or disable.")
+            cmd = argv[2]
+            argv = [argv[0], cmd, *dict.fromkeys(names)]
         if cmd in ("enable", "disable"):
             if len(argv) < 3:
                 raise mods.Error("name the mod's folder")
