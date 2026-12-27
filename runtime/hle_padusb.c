@@ -182,6 +182,7 @@ static volatile LONG recal_want[PADUSB_PORTS];
  * a corrupt report (clones send them) must not shrink the stick's travel for the whole session,
  * nor one direction's reach squeeze the other's. padusb_recalibrate starts this over. */
 enum { CENTRE_N = 32, GROW_N = 4 };
+static int stable_origin = 1;   /* set before starting device discovery */
 typedef struct Axis {
     int centre, lo, hi;          /* the calibration in effect */
     int taking, n, sum, cmin, cmax;   /* the centre being taken: the reports so far and their spread */
@@ -201,7 +202,10 @@ static int stick_delta(Axis *a, int v, int centre, int reach0) {
     if (a->taking) {
         int done = 0;
         if (!a->n) { a->sum = v; a->cmin = a->cmax = v; a->n = 1; }
-        else if (v < a->cmin - reach0 / 8 || v > a->cmax + reach0 / 8) done = 1;   /* moving: the default stays */
+        /* Check the whole range. Comparing only to the nearest extreme
+         * accepts a slow sweep as a resting stick. */
+        else if (v < (stable_origin ? a->cmax : a->cmin) - reach0 / 8 ||
+                 v > (stable_origin ? a->cmin : a->cmax) + reach0 / 8) done = 1;
         else {
             a->sum += v; a->n++;
             if (v < a->cmin) a->cmin = v;
@@ -268,6 +272,7 @@ typedef struct Device {
     int rate_count;              /* reports since rate_from (the thread's own) */
     ULONGLONG rate_from;
     Axis axes[4][6];
+    struct TriggerOrigin { int left, n, lo, hi, sum; } origin[4][2];
     int trigger_rest[4][2], trigger_top[4][2], trigger_over[4][2];   /* (over: reports in a row past the top) */
     struct { int neutral[2], min[2], max[2]; } calib[2];   /* (Switch 2) the sticks, from its memory */
     int trigger_zero[2];
@@ -313,6 +318,23 @@ static int dev_write(Device *d, const UCHAR *data, int n) {
     return api.UsbWrite(d->usb, d->out, (UCHAR *)data, (ULONG)n, &put, NULL) && put == (ULONG)n;
 }
 
+/* Don't delay the first press. Only correct an initially depressed trigger
+ * after four consistent lower reports, during the same window as the sticks.
+ * Never learn a higher rest from a press, or move the threshold on one glitch. */
+static int trigger_origin(struct TriggerOrigin *o, int v, int rest) {
+    if (o->left <= 0) return rest;
+    o->left--;
+    if (v > rest - 4) { o->n = 0; return rest; }
+    if (!o->n || v < o->hi - 2 || v > o->lo + 2) {
+        o->n = o->sum = 0;
+        o->lo = o->hi = v;
+    }
+    if (v < o->lo) o->lo = v;
+    if (v > o->hi) o->hi = v;
+    o->sum += v;
+    return ++o->n == 4 ? (o->sum + 2) / 4 : rest;
+}
+
 static void adapter_report(Device *d, const UCHAR *p, int n) {
     if (n < 37 || p[0] != 0x21) return;
     AcquireSRWLockExclusive(&usb_lock);
@@ -328,10 +350,11 @@ static void adapter_report(Device *d, const UCHAR *p, int n) {
             o->connected = 0; port_axes[d->first + i].connected = 0;
             continue;
         }
-        if (!was || InterlockedExchange(&recal_want[d->first + i], 0)) {
+        if (InterlockedExchange(&recal_want[d->first + i], 0) || !was) {
             /* plugged in (or Recalibrate sticks, from the menu): the centres and rests as they are now */
             for (int k = 0; k < 4; k++) axis_begin(&d->axes[i][k], 128, 80);
             for (int t = 0; t < 2; t++) {
+                d->origin[i][t] = (struct TriggerOrigin){.left = stable_origin ? CENTRE_N : 0};
                 d->trigger_rest[i][t] = s[7 + t] < 70 ? s[7 + t] : 30;
                 d->trigger_top[i][t] = d->trigger_rest[i][t] + 140;
                 d->trigger_over[i][t] = 0;
@@ -368,6 +391,12 @@ static void adapter_report(Device *d, const UCHAR *p, int n) {
         }
         for (int t = 0; t < 2; t++) {
             int v = s[7 + t], rest = d->trigger_rest[i][t];
+            int corrected = trigger_origin(&d->origin[i][t], v, rest);
+            if (corrected != rest) {
+                d->trigger_rest[i][t] = rest = corrected;
+                d->trigger_top[i][t] = rest + 140;
+                d->trigger_over[i][t] = 0;
+            }
             if (v > d->trigger_top[i][t] && ++d->trigger_over[i][t] >= GROW_N) d->trigger_top[i][t] = v;
             else if (v <= d->trigger_top[i][t]) d->trigger_over[i][t] = 0;
             int val = v <= rest ? 0 : exact ? (v - rest) * 32767 / 150 : (v - rest) * 32767 / (d->trigger_top[i][t] - rest);
@@ -770,6 +799,8 @@ const char *padusb_start(void) {
     const char *env = getenv("SSBU_GC_USB");
     if (env && !strcmp(env, "0")) return NULL;
     if (!load_api()) { fprintf(stderr, "[input] no setupapi/hid: GameCube adapters through SDL only\n"); return NULL; }
+    const char *origin = getenv("SSBU_GC_STABLE_ORIGIN");
+    stable_origin = !origin || strcmp(origin, "0");
     HANDLE t = CreateThread(NULL, 0, finder_thread, NULL, 0, NULL);
     if (!t) return NULL;
     CloseHandle(t);

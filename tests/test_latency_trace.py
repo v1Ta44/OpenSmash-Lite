@@ -63,3 +63,41 @@ def test_status_lines_give_the_games_part(tmp_path):
     rb = latency_trace.analyse(latency_trace.read_trace(str(b)))
     assert ra["game_frames"]["median"] == 2 and rb["game_frames"]["median"] == 1
     assert abs(ra["press_ms"]["median"] - rb["press_ms"]["median"] - F) < 0.01
+
+
+def test_cadence_separates_long_calls_from_gaps_and_filters_menu(tmp_path):
+    path = tmp_path / 'trace'
+    path.write_text("""Q 1 1 0
+I 2 1
+V 3 0 abc 1 0 0 0 0
+Q 10 2 1
+R 11 10 0 4 5
+I 12 2
+I 13 2
+S 15 35 0 1 2 2 1
+I 22 3
+Q 23 3 1
+V 32 0 abc 2 2 0 0 0
+R 33 30 3 2 6
+I 42 4
+Q 43 4 1
+S 45 46 1 3 4 4 1
+V 48 0 abc
+""")
+    result = latency_trace.analyse(latency_trace.read_trace(path))
+    assert result['input_gap_ms']['p99'] == 20
+    assert result['ideal_pulse_coverage']['8'] == 16 / 30
+    assert result['planned_hold_ms']['mean'] == 1.5
+    assert result['margin_ms']['mean'] == 3
+    assert result['late_delta'] == result['missed_handoffs'] == 1
+    assert result['long_gaps'] == [dict(picture=4, picture_step=2, gap_ms=30,
+                                        previous_call_ms=20, after_return_ms=10)]
+
+
+def test_single_read_and_legacy_refresh(tmp_path):
+    path = tmp_path / 'trace'
+    path.write_text("R 1\nI 2 4\nQ 3 4 1\n")
+    result = latency_trace.analyse(latency_trace.read_trace(path))
+    assert result['input_gap_ms'] is None
+    assert not result['ideal_pulse_coverage']
+    assert 'planned_hold_ms' not in result and 'missed_handoffs' not in result

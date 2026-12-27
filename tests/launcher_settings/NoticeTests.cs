@@ -68,7 +68,7 @@ static partial class Tests
             Check(Notices.Fetch(http, CancellationToken.None, "http://example.com/notices.json").GetAwaiter().GetResult() == null, "plain http: not asked");
             Check(Notices.Fetch(http, CancellationToken.None, "https://raw.githubusercontent.com/x/y/main/notices/launcher.json").GetAwaiter().GetResult() == null, "no network: nothing, no exception");
         }
-        var serve = new Serve(); serve.Pages["/OpenSmash-Ultimate/OpenSmash-Ultimate/main/notices/launcher.json"] = json;
+        var serve = new Serve(); serve.Pages["/fixture/OpenSmash-Lite/main/notices/launcher.json"] = json;
         using (var http = new System.Net.Http.HttpClient(serve))
             Check(Notices.Fetch(http, CancellationToken.None).GetAwaiter().GetResult() == json, "the default source: the repository's main branch on GitHub");
         string shipped = "";

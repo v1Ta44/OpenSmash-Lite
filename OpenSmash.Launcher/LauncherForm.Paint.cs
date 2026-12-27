@@ -51,6 +51,7 @@ namespace OpenSmash.Launcher
         {
             ["window"] = "A window you can resize, borderless over the monitor, or full screen. F11 switches while playing.",
             ["window_size"] = "The inside of the window. The picture stays 16:9.",
+            ["latency_mode"] = "Auto follows online play. Low uses online timing in training too and may tear. Stability uses offline timing. Fixed queue depth still applies.",
             ["pacing"] = "Steady 60 on any monitor. G-Sync / FreeSync shows each frame as soon as it is ready.",
             ["render_scale"] = "How big the game draws. 2 is four times the pixels of 1.",
             ["gpu"] = "Auto picks the fastest card.",
@@ -1591,7 +1592,7 @@ namespace OpenSmash.Launcher
             }
 
             var items = _stdPlugins.Where(p => p.Status == "runs").ToArray();
-            float listY = ContentTop * s + 62 * s, rowH = 40 * s;
+            float listY = ContentTop * s + 52 * s, rowH = 36 * s;
             {
                 var st = PushReveal(g, 1);
                 HLine(g, x, x + cw, listY);
@@ -1606,10 +1607,11 @@ namespace OpenSmash.Launcher
                     Theme.Label(g, label, FB(15 * s), A(items[i].Fetched || custom ? Theme.Text : Theme.Muted), x + 104 * s, ry, rowH);
                     HLine(g, x, x + cw, ry + rowH);
                 }
+                PaintCompilerRow(g, x, listY + items.Length * rowH, cw, 44 * s);
                 PopFade(g, st);
             }
 
-            float barY = listY + items.Length * rowH + 34 * s;
+            float barY = listY + items.Length * rowH + 44 * s + 28 * s;
             {
                 var st = PushReveal(g, 2);
                 var f = FM(12 * s);
@@ -1619,7 +1621,8 @@ namespace OpenSmash.Launcher
                 PopFade(g, st);
             }
 
-            float logY = barY + 26 * s, logH = H - 124 * s - logY;
+            float logBottom = _compilerConfirmMode != null ? H - 152 * s : H - 124 * s;
+            float logY = barY + 26 * s, logH = logBottom - logY;
             if (logH > 30 * s)
             {
                 var st = PushReveal(g, 3);
@@ -1636,6 +1639,13 @@ namespace OpenSmash.Launcher
                 PopFade(g, st);
             }
 
+            if (_compilerConfirmMode != null)
+            {
+                var st = PushReveal(g, 4);
+                PaintCompilerConfirm(g, x, H - 140 * s, cw, 86 * s);
+                PopFade(g, st);
+            }
+            else
             {
                 var st = PushReveal(g, 4);
                 float bx = x, by = H - 104 * s, bh = 46 * s;
@@ -1646,7 +1656,7 @@ namespace OpenSmash.Launcher
                 float wb = Theme.TextWidth(g, b, f, 1.3f * s) + 52 * s;
                 float wc = Theme.TextWidth(g, cbtn, f, 1.3f * s) + 52 * s;
                 float wt = Theme.TextWidth(g, training, f, 1.3f * s) + 52 * s;
-                bool busy = _setupModding || _modsBusy;
+                bool busy = Busy;
                 if (wa + wb + wc + wt + 36 * s > cw)
                 {
                     a = "CORE"; b = "REFETCH"; cbtn = "ADD";

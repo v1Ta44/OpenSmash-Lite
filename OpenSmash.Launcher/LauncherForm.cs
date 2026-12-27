@@ -133,7 +133,7 @@ namespace OpenSmash.Launcher
         int _updateBehind;
 
         // While any of these run, Play is greyed out so two jobs cannot overlap.
-        bool Busy => _libraryWorking || _modsBusy || _setupModding || _pluginBuildUi || _loadOn || _startingPlay || _newModsBusy
+        bool Busy => _libraryWorking || _modsBusy || _setupModding || _compilerBusy || _pluginBuildUi || _loadOn || _startingPlay || _newModsBusy
             || _updateApplying || _marketplaceInstalling.Count > 0 || _maintenanceBuildUi || _shaderClearing || ArenaPlayBusy;
 
         bool _rebuildPrompt;
@@ -292,6 +292,7 @@ namespace OpenSmash.Launcher
             FormClosing += (s, e) => 
             { 
                 if (_libraryWorking) { e.Cancel = true; return; }
+                _compilerCts?.Cancel();
                 _playPrepCancel?.Cancel();
                 if (_playPrepProcess != null && !_playPrepProcess.HasExited)
                 {
@@ -351,7 +352,7 @@ namespace OpenSmash.Launcher
 
             _settingsTabs = new[]
             {
-                new SettingTab { Name = "Display", SettingKeys = new[] { "ui_language", "window", "window_size", "volume", "render_scale", "overlay", "hide_cursor", "advanced_display", "pacing", "renderer", "gpu" } },
+                new SettingTab { Name = "Display", SettingKeys = new[] { "ui_language", "window", "window_size", "volume", "render_scale", "overlay", "hide_cursor", "advanced_display", "pacing", "latency_mode", "renderer", "gpu" } },
                 new SettingTab { Name = "Controllers", SettingKeys = new[] { "remap", "keyboard_player", "background", "advanced_pads", "pads" } },
                 new SettingTab { Name = "Online", SettingKeys = new[] { "lobby", "online_delay", "yuzu_server", "yuzu_port", "yuzu_nickname", "yuzu_password", "yuzu_profile", "advanced_online", "name", "region", "code", "server", "direct", "net_ping", "reports", "setup_reports", "telemetry" } },
                 new SettingTab { Name = "Theme", SettingKeys = new[] { "theme_preset", "theme_accent", "theme_background", "theme_text", "theme_save", "theme_reset" } },   // (as OpenSmash.Avalonia's: LauncherForm.Theme.cs)
@@ -371,6 +372,7 @@ namespace OpenSmash.Launcher
                 new Setting { Key = "ui_language", Label = "Interface language", Values = UiLocale.Codes, Labels = UiLocale.Names },
                 new Setting { Key = "window", Label = "Window", Values = SettingDefaults.Choices["window"], Labels = new[] { "A window", "Borderless (whole monitor)", "Full screen" } },
                 new Setting { Key = "window_size", Label = "Window size", Values = SettingDefaults.Choices["window_size"] },
+                new Setting { Key = "latency_mode", Label = "Presentation latency", Values = SettingDefaults.Choices["latency_mode"], Labels = new[] { "Automatic", "Low latency", "Stability first" } },
                 new Setting { Key = "pacing", Label = "Frame pacing", Values = SettingDefaults.Choices["pacing"], Labels = new[] { "Steady 60 (any monitor)", "G-Sync / FreeSync monitor", "Follow the monitor's refresh" } },
                 new Setting { Key = "render_scale", Label = "Render scale", Values = SettingDefaults.Choices["render_scale"], Labels = new[] { "1: 1920x1080 (the game's own)", "Auto: as big as the window", "1.5: 2880x1620", "2: 3840x2160 (4K)", "3: 5760x3240" } },
                 new Setting { Key = "gpu", Label = "Graphics card", Values = new[] { "auto", "warp" }, Labels = new[] { "The fastest (auto)", "WARP (Windows itself, no card: slow)" } },
@@ -2067,7 +2069,7 @@ namespace OpenSmash.Launcher
             _iniValues["ui_language"] = D("ui_language");
             _iniValues["online_delay"] = OnlineDelay.Format(OnlineDelay.Read(_repo));
             UiLocale.Select(_iniValues["ui_language"]);
-            foreach (string key in new[] { "window", "width", "height", "pacing", "render_scale", "gpu", "hide_cursor", "overlay", "net_ping", "volume" })
+            foreach (string key in new[] { "window", "width", "height", "pacing", "latency_mode", "render_scale", "gpu", "hide_cursor", "overlay", "net_ping", "volume" })
                 _iniValues[key] = D(key);
             _iniValues["window_size"] = _iniValues["width"] + "x" + _iniValues["height"];
             _iniValues["renderer"] = SettingDefaults.RendererShown(D("renderer"), IniValue(display, "", "renderer_menu"));   // (#429)
@@ -2435,7 +2437,7 @@ namespace OpenSmash.Launcher
             // every value back when it closed put the game's changes (the renderer, the window...) back
             // to what they were before the game started.
             string display = GameFolder.ConfigFile(_repo, "display.ini"), pads = GameFolder.ConfigFile(_repo, "controllers.ini");
-            foreach (string key in new[] { "window", "width", "height", "pacing", "render_scale", "gpu", "renderer", "hide_cursor", "overlay", "net_ping", "volume" })
+            foreach (string key in new[] { "window", "width", "height", "pacing", "latency_mode", "render_scale", "gpu", "renderer", "hide_cursor", "overlay", "net_ping", "volume" })
                 if (_changed.Contains(key)) SetIni(display, "", key, _iniValues.GetValueOrDefault(key, SettingDefaults.Of(key)));
             // (the renderer as the in-game menu writes it: renderer_menu too, so an older launcher's "renderer = d3d11"
             // later still means this choice: runtime/gpu_display.c, #429)
@@ -2550,6 +2552,7 @@ namespace OpenSmash.Launcher
         {
             if (_libraryWorking) return;
             ResetLibraryAction();
+            ResetCompilerConfirm();
             EndModSearch();
             if (record && name != _view)
             {
@@ -2570,6 +2573,7 @@ namespace OpenSmash.Launcher
             }
             
             if (name == "mods" || name == "setup_modding") UpdateMods();
+            if (name == "setup_modding") _ = RefreshCompilerStatusAsync();
             if (name == "saves") ReadSaves();
             if (name is "settings" or "play") { if (!_settingsLoaded) ReadSettings(); else ReloadSettingsIfChanged(); }
 
@@ -2957,6 +2961,7 @@ namespace OpenSmash.Launcher
                 return;
             }
             if (LibraryKey(e)) { e.SuppressKeyPress = true; return; }
+            if (CompilerKey(e)) { e.SuppressKeyPress = true; return; }
             if (_view == "play") PlayKey(e);
             else if (_view == "home")
             {
@@ -3078,6 +3083,7 @@ namespace OpenSmash.Launcher
             if (ActivateArenaHit(id)) return;   // (LauncherForm.Arena.cs: the RANKED card's buttons)
             if (ActivateNavHit(id)) return;
             if (ActivateLibraryHit(id)) return;
+            if (ActivateCompilerHit(id)) return;
             if (id.StartsWith("menu:"))
             {
                 int i = int.Parse(id.Substring(5));
@@ -3373,7 +3379,7 @@ namespace OpenSmash.Launcher
 
         bool SettingVisible(string key)
         {
-            if (key is "gpu" or "renderer" or "pacing") return _expandedSettings.Contains("advanced_display");
+            if (key is "gpu" or "renderer" or "pacing" or "latency_mode") return _expandedSettings.Contains("advanced_display");
             if (key == "pads") return _expandedSettings.Contains("advanced_pads");
             if (!_expandedSettings.Contains("advanced_online") &&
                 key is "name" or "region" or "code" or "server" or "direct" or "net_ping" or "reports" or "setup_reports" or "telemetry")
@@ -4183,7 +4189,7 @@ namespace OpenSmash.Launcher
                     ClearLoad();
                     UpdateMods();
                     Invalidate();
-                    if (why.Length > 0) UiLocale.Message(why, "OpenSmash");
+                    if (why.Length > 0) PromptMissingCompiler(why);
                 });
             });
         }
@@ -4213,7 +4219,7 @@ namespace OpenSmash.Launcher
             UpdateMods();
             PlayDone();
             Invalidate();
-            if (why.Length > 0) UiLocale.Message(why, "OpenSmash");
+            if (why.Length > 0) PromptMissingCompiler(why);
         }
 
         bool TrainingEnabled => _mods.Any(m => m.Name == "TrainingModpack" && m.Enabled);
@@ -4273,7 +4279,7 @@ namespace OpenSmash.Launcher
             UpdateMods();
             PlayDone();
             Invalidate();
-            if (why.Length > 0) UiLocale.Message(why, "OpenSmash");
+            if (why.Length > 0) PromptMissingCompiler(why);
         }
 
         void StartMaintenanceBuild()

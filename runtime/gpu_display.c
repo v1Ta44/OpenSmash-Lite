@@ -154,6 +154,9 @@ static const char DEFAULT_INI[] =
 #ifdef _WIN32
     "; auto uses 3 offline and 1 online (Vulkan chooses once at startup). A number pins the depth.\n"
     "latency = auto\n"
+    "; latency_mode = auto | low | stable. Auto follows rooms. Low enables the online defaults everywhere,\n"
+    "; stable uses the offline defaults everywhere. Explicit queue depth and environment overrides still win.\n"
+    "latency_mode = auto\n"
 #else
     "latency = 3\n"
 #endif
@@ -321,6 +324,7 @@ const char *display_default_ini(void) { return DEFAULT_INI; }
 
 static int latency_env = -1;   /* independent of the menu's saved selection */
 static int fast_override = -2;  /* -2: follow gate, -1: explicit auto, 0/1: off/on */
+static int latency_mode = -1;   /* default follows rooms */
 static int session_fast;
 static int live_fast;
 
@@ -360,6 +364,10 @@ static BOOL CALLBACK load_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
         else if (!_stricmp(key, "frame_rate")) cfg_frame_rate = parse_frame_rate(value, path);
         else if (!_stricmp(key, "motion")) cfg_motion = parse_motion(value, path);
         else if (!_stricmp(key, "latency")) cfg.latency = latency_depth(value, cfg.latency);
+#ifdef _WIN32
+        else if (!_stricmp(key, "latency_mode"))
+            latency_mode = !_stricmp(value, "low") ? 1 : !_stricmp(value, "stable") ? 0 : -1;
+#endif
         else if (!_stricmp(key, "low_latency")) cfg.low_latency = atoi(value) != 0;
         else if (!_stricmp(key, "runahead")) (void)value;   /* (ignored: run-ahead is off for everyone, issue #250; SSBU_RUNAHEAD only) */
         else if (!_stricmp(key, "hide_cursor")) cfg.hide_cursor = atoi(value) != 0;
@@ -437,7 +445,10 @@ static int watch_rooms;
 int display_latency_start(int configured) {
     load();
     const char *e = getenv("SSBU_ONLINE_LATENCY_GATE");
-    int mode = e && !strcmp(e, "1") ? 1 : e && !strcmp(e, "0") ? 0 : -1;
+    int mode = !e || !*e ? latency_mode : !strcmp(e, "1") ? 1 : !strcmp(e, "0") ? 0 : -1;
+    fprintf(stderr, "[latency] latency_mode=%s, policy from %s\n",
+            latency_mode < 0 ? "auto" : latency_mode ? "low" : "stable",
+            e && *e ? "SSBU_ONLINE_LATENCY_GATE" : "display.ini/default");
     watch_rooms = mode < 0 && configured;
     session_fast = mode == 1 || watch_rooms;
     __atomic_store_n(&live_fast, mode == 1, __ATOMIC_RELEASE);

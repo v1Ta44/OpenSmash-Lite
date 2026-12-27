@@ -183,11 +183,9 @@ static int pad_connected(u32 id) { PadState p; return pad_snapshot(id, &p); }
 /* The player's style: a GameCube controller while its pad plays as one, else a Pro Controller. */
 static u32 pad_style(u32 id) {
     if (rb_slot_remote(id)) return rb_slot_remote_gc(id) ? STYLE_GC : STYLE_FULLKEY;   /* (as on the other PC) */
-    if (!pad_connected(id)) return 0;
-    if (bench_on() && !bench_pads()) return STYLE_FULLKEY;
-    PadState p;
-    u32 ph = rb_slot_phys(id);
-    return !seq_player(ph) && pad_get(ph, &p) && p.gc ? STYLE_GC : STYLE_FULLKEY;
+    PadState p = {0};
+    if (!pad_snapshot(id, &p)) return 0;
+    return p.connected && p.gc ? STYLE_GC : STYLE_FULLKEY;
 }
 int hid_slot_is_gc(u32 id) { return pad_style(id) == STYLE_GC; }   /* (hle_rb_core.c: this player's choice says so) */
 
@@ -254,6 +252,19 @@ static u64 keyboard_buttons(i32 *lx, i32 *ly, i32 *rx, i32 *ry) {
  * logic frame, and the sampling number follows the logic frame. */
 void rb_pad(u32 id, u64 *buttons, i32 *lx, i32 *ly, i32 *rx, i32 *ry, i32 *lt, i32 *rt);
 int rb_pad_sampling(u64 *sampling);
+static u64 stick_buttons(u64 buttons, i32 lx, i32 ly, i32 rx, i32 ry) {
+    /* the stick directions also exist as buttons */
+    if (lx < -16384) buttons |= 1ull << B_SL_LEFT;
+    if (lx > 16384) buttons |= 1ull << B_SL_RIGHT;
+    if (ly > 16384) buttons |= 1ull << B_SL_UP;
+    if (ly < -16384) buttons |= 1ull << B_SL_DOWN;
+    if (rx < -16384) buttons |= 1ull << B_SR_LEFT;
+    if (rx > 16384) buttons |= 1ull << B_SR_RIGHT;
+    if (ry > 16384) buttons |= 1ull << B_SR_UP;
+    if (ry < -16384) buttons |= 1ull << B_SR_DOWN;
+    return buttons;
+}
+
 static void npad_state(u64 out, u32 id, u32 style) {
     u64 buttons = 0;
     i32 lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
@@ -278,21 +289,11 @@ static void npad_state(u64 out, u32 id, u32 style) {
         if (ph == NPAD_NO1 && !bench_on()) buttons |= scripted_buttons(&lx, &ly);
         if ((int)ph == keyboard_slot() && (!bench_on() || bench_pads())) buttons |= keyboard_buttons(&lx, &ly, &rx, &ry);
         if (menu_blocks_input() || (input_gate && !bench_on() && !input_seq_on() && !getenv("SSBU_INPUT"))) {
-            buttons = 0; lx = ly = rx = ry = 0;   /* (the menu, or the shader preparation, has them; still connected) */
+            buttons = 0; lx = ly = rx = ry = lt = rt = 0;   /* (the menu, or the shader preparation, has them; still connected) */
         }
         rb_pad(id, &buttons, &lx, &ly, &rx, &ry, &lt, &rt);
         if (id == NPAD_NO1) { void vi_lat_poll(u64 b); vi_lat_poll(buttons); }   /* (SSBU_LAT_TRACE: ipc_vi.c) */
-        {
-            /* the stick directions also exist as buttons */
-            if (lx < -16384) buttons |= 1ull << B_SL_LEFT;
-            if (lx > 16384) buttons |= 1ull << B_SL_RIGHT;
-            if (ly > 16384) buttons |= 1ull << B_SL_UP;
-            if (ly < -16384) buttons |= 1ull << B_SL_DOWN;
-            if (rx < -16384) buttons |= 1ull << B_SR_LEFT;
-            if (rx > 16384) buttons |= 1ull << B_SR_RIGHT;
-            if (ry > 16384) buttons |= 1ull << B_SR_UP;
-            if (ry < -16384) buttons |= 1ull << B_SR_DOWN;
-        }
+        buttons = stick_buttons(buttons, lx, ly, rx, ry);
     }
     u64 smp;
     if (!rb_pad_sampling(&smp)) smp = (u64)InterlockedIncrement64(&sampling);
@@ -499,16 +500,23 @@ static void npad_peek(u64 out, u32 id, u32 style, u32 size) {
     i32 lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
     u32 attributes = 0;
     memset(P(void, out), 0, size);
-    if (style && id < PAD_SLOTS && !rb_slot_remote(id) && pad_style(id) == style) {
+    PadState p = {0};
+    if (style && id < PAD_SLOTS && !rb_slot_remote(id) && pad_snapshot(id, &p) &&
+        (p.connected && p.gc ? STYLE_GC : STYLE_FULLKEY) == style) {
         attributes = ATTR_CONNECTED | ATTR_WIRED;
-        PadState p;
         u32 ph = rb_slot_phys(id);
-        if (!seq_player(ph) && !(bench_on() && !bench_pads()) && pad_get(ph, &p) && (pad_background() || gfx_window_focused())) {
+        if (p.connected && (pad_background() || gfx_window_focused())) {
             buttons = p.buttons;
             lx = p.lx; ly = p.ly; rx = p.rx; ry = p.ry;
             lt = p.lt; rt = p.rt;
         }
-        if ((int)ph == keyboard_slot() && !bench_on()) buttons |= keyboard_buttons(&lx, &ly, &rx, &ry);
+        if ((int)ph == keyboard_slot() && !bench_on() && gfx_window_focused())
+            buttons |= pad_keyboard_peek(key_down, &lx, &ly, &rx, &ry);
+        buttons = stick_buttons(buttons, lx, ly, rx, ry);
+        if (style == STYLE_GC) {
+            if (buttons & 1ull << B_L) lt = 32767;
+            if (buttons & 1ull << B_R) rt = 32767;
+        }
         if (menu_blocks_input() || input_gate) { buttons = 0; lx = ly = rx = ry = lt = rt = 0; }
     }
     st64(out, (u64)InterlockedIncrement64(&plugin_sampling));

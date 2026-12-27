@@ -12,7 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using OpenSmash.Core;
 
-static class Program
+static partial class Program
 {
     static int failed, passed;
 
@@ -1062,6 +1062,7 @@ static class Program
         ExitCodeChecks();
         FileChecks();
         BuildCommitChecks();
+        NativeCompilerChecks();
         var lite = new LiteModPresets("python", Path.GetTempPath());
         Check(lite.Command("enable").ArgumentList.Skip(2).Take(2).SequenceEqual(new[] { "enable", "training" }), "Lite training activation");
         Check(lite.Command("prepare").ArgumentList.Contains("core"), "Lite core preparation");

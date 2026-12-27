@@ -18,6 +18,7 @@
     <Compile Include="ArenaUiTests.cs" />
     <Compile Include="GameFolderTests.cs" />
     <Compile Include="LibraryTests.cs" />
+    <Compile Include="CompilerTests.cs" />
     <Compile Include="DlcTests.cs" />
   </ItemGroup>
 </Project>

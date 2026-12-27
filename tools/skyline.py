@@ -1269,6 +1269,12 @@ def cache_mod_plugins(tree, jobs, log=print, quiet=False):
                 raise RuntimeError(f"{mod}: {name} has no C yet")
             import cc
             import recomp
+            clang = cc.CLANG if os.path.isfile(cc.CLANG) else shutil.which(cc.CLANG)
+            if not clang:
+                raise RuntimeError(
+                    f"COMPILER_MISSING: No C compiler is installed to compile NRO plugin '{name}'. "
+                    "Open Mods > TRAINING & PLUGINS to install the NRO plugin compiler."
+                )
             log(f"translating {name}")
             if not recomp.compile_dir(folder, max(1, jobs)):
                 raise RuntimeError(f"{name}: this plugin did not compile")

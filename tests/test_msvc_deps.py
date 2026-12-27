@@ -464,5 +464,114 @@ class ToolchainChoiceTests(unittest.TestCase):
         self.assertTrue(set(cc.BASE_CFLAGS) <= set(cc.CFLAGS))
 
 
+class StatusAndOfflineLlvmTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix='msvc-status-')
+        self.llvm = os.path.join(self.root, 'llvm')
+        self.msvc = os.path.join(self.root, 'msvc')
+        self.downloads = os.path.join(self.root, 'downloads')
+        os.makedirs(self.llvm)
+        os.makedirs(self.msvc)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _patch_dirs(self):
+        return mock.patch.multiple(
+            msvc_deps, LLVM_DIR=self.llvm, MSVC_DIR=self.msvc, DOWNLOADS=self.downloads
+        )
+
+    def test_status_info_states(self):
+        with self._patch_dirs(), mock.patch.object(cc, '_find_toolchain', return_value=('clang-cl', None, 'PATH')), \
+             mock.patch.object(msvc_deps.shutil, 'which', return_value=None):
+            info = msvc_deps.status_info()
+        self.assertFalse(info['ready'])
+        self.assertFalse(info['bundled_ready'])
+        self.assertFalse(info['llvm']['installed'])
+        self.assertFalse(info['msvc']['installed'])
+        self.assertEqual(info['llvm']['expected_version'], msvc_deps.LLVM_VERSION)
+
+        # Missing executable makes bundled LLVM not installed even if record exists.
+        Path(self.llvm, 'windowsmash.json').write_text(json.dumps({'version': msvc_deps.LLVM_VERSION, 'disk_bytes': 123}))
+        Path(self.msvc, 'windowsmash.json').write_text(json.dumps({
+            'msvc': '14.51.1', 'sdk': '10.0.26100.0', 'disk_bytes': 456, 'license_accepted': '2026-12-01T00:00:00'
+        }))
+        with self._patch_dirs(), \
+             mock.patch.object(msvc_deps, 'llvm_programs_missing', return_value=['bin/clang-cl.exe']), \
+             mock.patch.object(msvc_deps, 'msvc_files_missing', return_value=[]), \
+             mock.patch.object(cc, '_find_toolchain', return_value=(os.path.join(self.llvm, 'bin', 'clang-cl.exe'), self.msvc, 'deps\\llvm')):
+            info = msvc_deps.status_info()
+        self.assertFalse(info['llvm']['installed'])
+        self.assertFalse(info['bundled_ready'])
+        self.assertFalse(info['ready'])
+
+        # Bundled ready when both records exist, files present, and clang-cl exists.
+        clang = Path(self.llvm, 'bin', 'clang-cl.exe')
+        clang.parent.mkdir(parents=True, exist_ok=True)
+        clang.write_bytes(b'')
+        with self._patch_dirs(), \
+             mock.patch.object(msvc_deps, 'llvm_programs_missing', return_value=[]), \
+             mock.patch.object(msvc_deps, 'msvc_files_missing', return_value=[]), \
+             mock.patch.object(cc, '_find_toolchain', return_value=(str(clang), self.msvc, 'deps\\llvm')):
+            info = msvc_deps.status_info()
+        self.assertTrue(info['ready'])
+        self.assertTrue(info['bundled_ready'])
+        self.assertEqual(info['llvm']['disk_bytes'], 123)
+        self.assertEqual(info['msvc']['disk_bytes'], 456)
+
+        # System toolchain fallback counts as ready even when bundled is absent.
+        with self._patch_dirs(), \
+             mock.patch.object(msvc_deps, 'llvm_programs_missing', return_value=['bin/clang-cl.exe']), \
+             mock.patch.object(msvc_deps, 'msvc_files_missing', return_value=[]), \
+             mock.patch.object(cc, '_find_toolchain', return_value=(str(clang), None, "Visual Studio's C++ Clang tools")):
+            info = msvc_deps.status_info()
+        self.assertTrue(info['ready'])
+        self.assertFalse(info['bundled_ready'])
+
+    def test_install_llvm_local_archive_verified_and_kept(self):
+        import hashlib
+        import tarfile
+        archive = os.path.join(self.root, 'local-llvm.tar')
+        with tarfile.open(archive, 'w') as tar:
+            for rel in ('bin/clang-cl.exe', 'bin/lld-link.exe', 'bin/llvm-lib.exe', 'lib/clang/23/include/stddef.h'):
+                data = b'stub'
+                ti = tarfile.TarInfo(TOP + rel)
+                ti.size = len(data)
+                tar.addfile(ti, io.BytesIO(data))
+        digest = hashlib.sha256(Path(archive).read_bytes()).hexdigest()
+
+        # Wrong SHA-256 is rejected before unpacking.
+        with self._patch_dirs(), mock.patch.object(msvc_deps, 'LLVM_SHA256', '0' * 64):
+            with self.assertRaisesRegex(msvc_deps.Failed, 'SHA-256'):
+                msvc_deps.install_llvm(llvm_archive=archive)
+        self.assertTrue(os.path.isfile(archive))
+
+        # Matching SHA-256 unpacks, keeps the local archive, and never records its local path.
+        fake_zstd = lambda path: open(path, 'rb')
+        ok_proc = mock.Mock(returncode=0, stdout=f'clang version {msvc_deps.LLVM_VERSION}\n', stderr='')
+        with self._patch_dirs(), \
+             mock.patch.object(msvc_deps, 'LLVM_SHA256', digest), \
+             mock.patch.object(msvc_deps, 'zstd_reader', side_effect=fake_zstd), \
+             mock.patch.object(msvc_deps.subprocess, 'run', return_value=ok_proc), \
+             mock.patch.object(msvc_deps, 'download', side_effect=AssertionError('must not download')):
+            record = msvc_deps.install_llvm(llvm_archive=archive)
+        self.assertTrue(os.path.isfile(archive))
+        self.assertEqual(record['url'], msvc_deps.LLVM_URL)
+        self.assertNotIn(archive, json.dumps(record))
+        self.assertEqual(record['downloaded_bytes'], 0)
+        self.assertTrue(os.path.isfile(os.path.join(self.llvm, 'bin', 'clang-cl.exe')))
+
+    def test_install_llvm_custom_url_requires_https(self):
+        with self._patch_dirs():
+            with self.assertRaisesRegex(msvc_deps.Failed, 'https://'):
+                msvc_deps.install_llvm(llvm_url='http://mirror.example/llvm.tar.zst')
+        mirror = 'https://mirror.example/clang+llvm.tar.zst'
+        with self._patch_dirs(), mock.patch.object(msvc_deps, 'download', side_effect=msvc_deps.Failed('stop')) as dl:
+            with self.assertRaisesRegex(msvc_deps.Failed, 'stop'):
+                msvc_deps.install_llvm(llvm_url=mirror)
+        self.assertEqual(dl.call_args[0][0], mirror)
+        self.assertEqual(dl.call_args[0][2], msvc_deps.LLVM_SHA256)
+
+
 if __name__ == '__main__':
     unittest.main()

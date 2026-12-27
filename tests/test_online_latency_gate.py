@@ -154,6 +154,20 @@ int main(int argc, char **argv) {
             self.assertEqual({r[0] for r in rows}, {1})
             self.assertNotIn('online gate live=', log)
 
+    def test_saved_mode_and_env_priority(self):
+        for configured in (0, 1):
+            for mode, gate in (("low", 1), ("stable", 0), ("auto", "auto"), ("unknown", "auto")):
+                with self.subTest(configured=configured, mode=mode):
+                    rows, _ = self.run_gate(configured, ini="latency_mode = " + mode)
+                    expected, _ = self.run_gate(configured, ONLINE_LATENCY_GATE=gate)
+                    self.assertEqual(rows, expected)
+            for gate in ("auto", 0, 1):
+                expected, _ = self.run_gate(configured, ONLINE_LATENCY_GATE=gate)
+                rows, _ = self.run_gate(configured, ini="latency_mode = low", ONLINE_LATENCY_GATE=gate)
+                self.assertEqual(rows, expected)
+        rows, _ = self.run_gate(0, ini="latency_mode = low\nlatency = 3")
+        self.assertEqual(rows[0], (1, 1, 400, 3, 1, 3, 0, 1))
+
     def test_individual_overrides(self):
         rows, _ = self.run_gate(ONLINE_LATENCY_GATE=0, LATENCY=1, ini='latency = 2',
                                 FAST_PRESENT=1, LOW_LATENCY_ADAPTIVE=1, FRAME_INDEX=0, hz=60)

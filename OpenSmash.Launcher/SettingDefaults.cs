@@ -20,6 +20,7 @@ namespace OpenSmash.Launcher
             ("display.ini", "", "width", "1280"),
             ("display.ini", "", "height", "720"),
             ("display.ini", "", "pacing", "clock"),
+            ("display.ini", "", "latency_mode", "auto"),
             ("display.ini", "", "render_scale", "1"),
             ("display.ini", "", "gpu", "auto"),
             ("display.ini", "", "renderer", "auto"),   // (Windows: Vulkan first on AMD, NVIDIA and Intel cards, else Direct3D 11)
@@ -42,6 +43,7 @@ namespace OpenSmash.Launcher
             ["online_delay"] = Enumerable.Range(OpenSmash.Core.OnlineDelay.Auto, OpenSmash.Core.OnlineDelay.Max + 2).Select(OpenSmash.Core.OnlineDelay.Format).ToArray(),
             ["window"] = new[] { "windowed", "borderless", "fullscreen" },
             ["window_size"] = new[] { "1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160" },
+            ["latency_mode"] = new[] { "auto", "low", "stable" },
             ["pacing"] = new[] { "clock", "vrr", "display" },
             ["render_scale"] = new[] { "1", "auto", "1.5", "2", "3" },
             ["renderer"] = new[] { "auto", "direct3d11", "vulkan" },

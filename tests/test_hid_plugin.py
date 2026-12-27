@@ -32,19 +32,22 @@ typedef void GuestFn(Cpu *);
 enum { STYLE_FULLKEY=1, STYLE_GC=32, ATTR_CONNECTED=1, ATTR_WIRED=2, PAD_SLOTS=8 };
 typedef struct { u32 connected,gc; u64 buttons; i32 lx,ly,rx,ry,lt,rt; } PadState;
 static PadState pad;
-static u32 active_style=STYLE_FULLKEY;
+enum { B_L=6, B_R=7, B_SL_LEFT=16, B_SL_UP, B_SL_RIGHT, B_SL_DOWN,
+       B_SR_LEFT, B_SR_UP, B_SR_RIGHT, B_SR_DOWN };
+static int reads,keyboard=-1;
 static int menu=0, remote=0;
 static volatile int input_gate;
-static u32 pad_style(u32 id) { return id==0 ? active_style : 0; }
-static int seq_player(u32 id) { (void)id; return 0; }
-static int pad_get(u32 id,PadState*p) { (void)id; *p=pad; return 1; }
+static int pad_snapshot(u32 id,PadState*p) { reads++; *p=pad; return id==0; }
 static int pad_background(void) { return 1; }
 static int gfx_window_focused(void) { return 1; }
-static int keyboard_slot(void) { return -1; }
-static u64 keyboard_buttons(i32*x,i32*y,i32*z,i32*w) { (void)x;(void)y;(void)z;(void)w; return 0; }
+static int keyboard_slot(void) { return keyboard; }
+static int key_down(int vk) { return vk!=0; }
+static u64 pad_keyboard_peek(int (*down)(int),i32*x,i32*y,i32*z,i32*w) {
+    (void)x;(void)y;(void)z;(void)w; return down(1) ? 1ull<<B_L : 0;
+}
 static int menu_blocks_input(void) { return menu; }
 static int bench_on(void) { return 0; }
-static int bench_pads(void) { return 0; }
+
 static int rb_slot_remote(u32 id) { (void)id; return remote; }
 static u32 rb_slot_phys(u32 id) { return id; }
 /* (no rb_pad, rb_pad_sampling, seq_player_poll, InterlockedIncrement64 of the game's sampling: the plugin's reads must
@@ -57,6 +60,7 @@ static void st32(u64 p,u32 v) { memcpy((void*)(uintptr_t)p,&v,4); }
 static int orig_calls;
 static void orig(Cpu *c) { (void)c; orig_calls++; }
 '''
+        harness += source[source.index('static u64 stick_buttons('):source.index('static void npad_state(')]
         harness += source[begin:]
         harness += r'''
 typedef struct { u64 sampling,buttons; i32 l[2],r[2]; u32 attributes,tl,tr,pad; } Gc;
@@ -80,20 +84,28 @@ int main(void) {
     assert(c.x[0]==0 && out[0]==0xa5);
     /* the plural npad read: this PC's pad, connected in its own style, GameCube triggers at +36 / +40 */
     pad.connected=1; pad.buttons=5; pad.lx=100; pad.ly=-200; pad.rx=300; pad.ry=-400; pad.lt=1234; pad.rt=4321;
-    active_style=STYLE_GC;
+    pad.gc=1;
     memset(out,0xa5,sizeof out); c.x[0]=(u64)(uintptr_t)out; c.x[1]=16; c.x[2]=(u64)(uintptr_t)&id;
     hle_wrap__ZN2nn3hid13GetNpadStatesEPNS0_11NpadGcStateEiRKj(&c,orig);
     Gc g; memcpy(&g,out,sizeof g);
     assert(c.x[0]==1 && g.buttons==5 && g.l[0]==100 && g.l[1]==-200 && g.r[0]==300 && g.r[1]==-400);
     assert(g.attributes==(ATTR_CONNECTED|ATTR_WIRED) && g.tl==1234 && g.tr==4321);
     for (int i=0x30;i<0x80;i++) assert(out[i]==0xa5);
+    assert(reads==1);
+    keyboard=0; pad.ry=-16385; pad.lx=16384;
+    c.x[0]=(u64)(uintptr_t)out;
+    hle_wrap__ZN2nn3hid13GetNpadStatesEPNS0_11NpadGcStateEiRKj(&c,orig);
+    memcpy(&g,out,sizeof g);
+    assert(reads==2 && g.tl==32767 && g.tr==4321);
+    assert(g.buttons==(5 | 1ull<<B_L | 1ull<<B_SR_DOWN));
+    keyboard=-1;
     /* asked as a Pro Controller while it is a GameCube one: not connected, zeros */
     memset(out,0xa5,sizeof out); c.x[0]=(u64)(uintptr_t)out; c.x[1]=1;
     hle_wrap__ZN2nn3hid13GetNpadStatesEPNS0_16NpadFullKeyStateEiRKj(&c,orig);
     for (int i=8;i<0x28;i++) assert(out[i]==0);
     for (int i=0x28;i<0x80;i++) assert(out[i]==0xa5);
     /* the menu holds the input: connected, nothing pressed; the other PC's player: not this PC's pad */
-    active_style=STYLE_FULLKEY; menu=1;
+    pad.gc=0; menu=1;
     c.x[0]=(u64)(uintptr_t)out; c.x[1]=1;
     hle_wrap__ZN2nn3hid13GetNpadStatesEPNS0_16NpadFullKeyStateEiRKj(&c,orig);
     memcpy(&g,out,sizeof g); assert(g.buttons==0 && g.l[0]==0 && g.attributes==(ATTR_CONNECTED|ATTR_WIRED));

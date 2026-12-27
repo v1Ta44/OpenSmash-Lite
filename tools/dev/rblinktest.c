@@ -147,7 +147,9 @@ int main(void) {
         closesocket(p2); closesocket(p3);
         rbl_close();
     }
-    CHECK(!rbl_open(1, 17801, "no-such-host.invalid", 7701), "a name that is no address opened");
+    /* A wildcard DNS proxy may map even .invalid to a real address.
+       Use an invalid host literal so the negative case fails locally. */
+    CHECK(!rbl_open(1, 17801, "bad:host.invalid", 7701), "a name that is no address opened");
     rbl_close();
     CHECK(!rbl_open(1, 17801, "*", 7701), "a player other than the host waiting to be found");
     rbl_close();

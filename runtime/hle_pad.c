@@ -647,11 +647,13 @@ static void kb_line(int i, char *value, int line) {
 enum { KB_N_A = 0, KB_N_B = 1, KB_N_ZL = 8, KB_N_ZR = 9, KB_N_LEFT = 12, KB_N_UP = 13, KB_N_RIGHT = 14, KB_N_DOWN = 15 };
 static const struct { float walk, crouch; int walk_full, dtap, dance, smash_x, smash_y, flick, up_wait, up_keep; } KBT =
     {0.60f, 0.655f, 4, 12, 12, 9, 7, 3, 4, 3};
-static struct {
+typedef struct {
     long long t, x_at, y_at, x_up[2], y_up[2], run_up, up_keep;
     int kx, ky, x_full, y_full, smash_a, up_pend;
     u64 prev;
-} kbm;
+} KeyboardMotion;
+static KeyboardMotion keyboard_motion;
+static SRWLOCK motion_lock = SRWLOCK_INIT;
 
 static int kb_ssf2_on(void) {
     const char *e = getenv("SSBU_KEYBOARD_MOVEMENT");
@@ -659,7 +661,10 @@ static int kb_ssf2_on(void) {
     return cfg.kb_ssf2;
 }
 
-static void kb_ssf2(u64 *buttons, i32 *lx, i32 *ly) {
+static void kb_ssf2(u64 *buttons, i32 *lx, i32 *ly, int preview) {
+    /* A plugin can read as often as it wants without advancing the game's poll. */
+    AcquireSRWLockExclusive(&motion_lock);
+    KeyboardMotion kbm = keyboard_motion;
     long long t = ++kbm.t;
     if (t == 1) kbm.x_up[0] = kbm.x_up[1] = kbm.y_up[0] = kbm.y_up[1] = kbm.run_up = -1000;
     int kx = (*lx > 0) - (*lx < 0), ky = (*ly > 0) - (*ly < 0);
@@ -708,6 +713,18 @@ static void kb_ssf2(u64 *buttons, i32 *lx, i32 *ly) {
         kbm.up_pend = 0;
         kbm.up_keep = 0;
     }
+    if (!preview) keyboard_motion = kbm;
+    ReleaseSRWLockExclusive(&motion_lock);
+}
+
+/* Two sources independently replacing X and Y must still fit on one stick.
+ * Only apply to mixed input. Preserve the original component rounding otherwise. */
+static void clamp_mixed(i32 *x, i32 *y) {
+    double r2 = (double)*x * *x + (double)*y * *y;
+    if (r2 <= 32767.0 * 32767.0) return;
+    double k = 32767.0 / sqrt(r2);
+    *x = (i32)lround(*x * k);
+    *y = (i32)lround(*y * k);
 }
 
 /* The keyboard as the console's buttons and sticks, with down(vk) saying whether a key is held. A
@@ -716,18 +733,24 @@ static void kb_ssf2(u64 *buttons, i32 *lx, i32 *ly) {
  * is held, the left stick goes part way instead: 0.60 sideways walks without dashing and makes tilts,
  * 0.655 down crouches on a platform without dropping through (measured in fights: ssbu-recomp's
  * keyboard ssf2, commit cd366ea). Enter does nothing while Alt is held (Alt+Enter is full screen). */
-u64 pad_keyboard_state(int (*down)(int vk), i32 *lx, i32 *ly, i32 *rx, i32 *ry) {
+static u64 keyboard_read(int (*down)(int vk), i32 *lx, i32 *ly, i32 *rx, i32 *ry, int preview) {
     u64 buttons = 0;
-    int alt = down(VK_MENU);
+    /* Each VK has one level for all of its bindings within this read. */
+    u8 level[256] = {0};   /* 0 unknown, 1 up, 2 down */
+    int alt = down(VK_MENU) != 0;
+    level[VK_MENU] = 1 + alt;
     int held[PAD_KEYS];
     for (int i = 0; i < PAD_KEYS; i++) {
         held[i] = 0;
         for (int k = 0; k < cfg.nkb[i] && k < PAD_KEY_MAX; k++) {
             int vk = cfg.kb[i][k];
-            if (vk && down(vk) && !(alt && vk == VK_RETURN)) held[i] = 1;
+            if ((unsigned)vk >= sizeof level || !vk || (alt && vk == VK_RETURN)) continue;
+            if (!level[vk]) level[vk] = down(vk) ? 2 : 1;
+            if (level[vk] == 2) { held[i] = 1; break; }
         }
         if (i < 16 && held[i]) buttons |= 1ull << i;
     }
+    int ssf2 = kb_ssf2_on() && !held[24];
     i32 x = held[24] ? 19660 : 32767, y = held[24] ? 21463 : 32767;   /* (WALK: 0.60 and 0.655 of 32767) */
     if (held[16]) *lx = -x;
     if (held[18]) *lx = x;
@@ -740,10 +763,18 @@ u64 pad_keyboard_state(int (*down)(int vk), i32 *lx, i32 *ly, i32 *rx, i32 *ry) 
     /* (a diagonal: the stick at full reach on the circle, 23170 = 32767 / sqrt 2 each way, as a real stick and yuzu
      * give it - not the square's corner, whose full x made down+forward a dash, so no crawl and no crouch-cancel: #527;
      * WALK's part-way push is already inside the circle; ssf2 movement sets its own part-way pushes) */
-    if (!held[24] && !kb_ssf2_on() && (held[16] || held[18]) && (held[17] || held[19])) { *lx = *lx < 0 ? -23170 : 23170; *ly = *ly < 0 ? -23170 : 23170; }
+    if (!held[24] && !ssf2 && (held[16] || held[18]) && (held[17] || held[19])) { *lx = *lx < 0 ? -23170 : 23170; *ly = *ly < 0 ? -23170 : 23170; }
     if ((held[20] || held[22]) && (held[21] || held[23])) { *rx = *rx < 0 ? -23170 : 23170; *ry = *ry < 0 ? -23170 : 23170; }
-    if (kb_ssf2_on() && !held[24]) kb_ssf2(&buttons, lx, ly);   /* (WALK held: its own part-way push) */
+    if (ssf2) kb_ssf2(&buttons, lx, ly, preview);
+    else if ((held[16] || held[18]) != (held[17] || held[19])) clamp_mixed(lx, ly);
+    if ((held[20] || held[22]) != (held[21] || held[23])) clamp_mixed(rx, ry);
     return buttons;
+}
+u64 pad_keyboard_state(int (*down)(int vk), i32 *lx, i32 *ly, i32 *rx, i32 *ry) {
+    return keyboard_read(down, lx, ly, rx, ry, 0);
+}
+u64 pad_keyboard_peek(int (*down)(int vk), i32 *lx, i32 *ly, i32 *rx, i32 *ry) {
+    return keyboard_read(down, lx, ly, rx, ry, 1);
 }
 
 /* key = value of [section] (general, players, device ...), this file's own. */
@@ -1186,6 +1217,7 @@ static void dev_state(Dev *d, const Raw *raw, PadState *o) {
         i32 mag = dx && dy ? 23170 : 32767, vx = dx * mag, vy = dy * mag;
         if (abs(vx) > abs(o->lx)) o->lx = vx;
         if (abs(vy) > abs(o->ly)) o->ly = vy;
+        if (dx || dy) clamp_mixed(&o->lx, &o->ly);
         o->buttons &= ~(1ull << N_UP | 1ull << N_DOWN | 1ull << N_LEFT | 1ull << N_RIGHT);
     }
     o->buttons |= taunts;
@@ -1362,8 +1394,6 @@ static void xinput_poll(PadState fresh[PAD_SLOTS], char names[PAD_SLOTS][48], Pa
         dev_state(d, &raw, &fresh[i]);
         dev_info(d, &raw, &info[i]);
         snprintf(names[i], sizeof names[i], "%s", d->name);
-        u16 low, high;
-        if (xinput_set_state && rumble_due(d, now, &low, &high)) { XVibration v = {low, high}; xinput_set_state((DWORD)i, &v); }
     }
 }
 
@@ -1642,8 +1672,6 @@ static void sdl_poll(PadState fresh[PAD_SLOTS], char names[PAD_SLOTS][48], PadIn
         dev_state(d, &raw, &fresh[d->slot]);
         dev_info(d, &raw, &info[d->slot]);
         snprintf(names[d->slot], sizeof names[d->slot], "%s", d->name);
-        u16 low, high;
-        if (rumble_due(d, now, &low, &high)) p_SDL_RumbleGamepad(d->gp, low, high, low || high ? 200 : 0);
     }
 }
 #elif defined SSBU_HAVE_SDL2
@@ -1755,14 +1783,32 @@ static void sdl_poll(PadState fresh[PAD_SLOTS], char names[PAD_SLOTS][48], PadIn
         dev_state(d, &raw, &fresh[d->slot]);
         dev_info(d, &raw, &info[d->slot]);
         snprintf(names[d->slot], sizeof names[d->slot], "%s", d->name);
-        u16 low, high;
-        if (rumble_due(d, now, &low, &high)) SDL_GameControllerRumble(d->gp, low, high, low || high ? 200 : 0);
     }
 }
 #else
 static int sdl_start(void) { return 0; }
 static void sdl_poll(PadState fresh[PAD_SLOTS], char names[PAD_SLOTS][48], PadInfo info[PAD_SLOTS]) { (void)fresh; (void)names; (void)info; }
 #endif
+
+/* Keep driver calls on the owning thread and outside the publication lock.
+ * USB and BLE only enqueue motor requests in their respective poll functions. */
+static void send_pad_rumble(void) {
+    ULONGLONG now = GetTickCount64();
+    for (int i = 0; i < (int)(sizeof devs / sizeof *devs); i++) {
+        Dev *d = &devs[i];
+        u16 low, high;
+        if (!d->used || d->usb || d->ble || d->slot < 0 || !rumble_due(d, now, &low, &high)) continue;
+        if (d->xinput >= 0) {
+            XVibration v = {low, high};
+            if (xinput_set_state) xinput_set_state((DWORD)d->xinput, &v);
+        }
+#ifdef SSBU_HAVE_SDL3
+        else p_SDL_RumbleGamepad(d->gp, low, high, low || high ? 200 : 0);
+#elif defined SSBU_HAVE_SDL2
+        else SDL_GameControllerRumble(d->gp, low, high, low || high ? 200 : 0);
+#endif
+    }
+}
 
 /* ---- controllers.ini again (the settings menu) ---------------------------------------- */
 static volatile LONG reload_asked;
@@ -1874,6 +1920,8 @@ static DWORD WINAPI input_thread(LPVOID unused) {
         int want = e && *e ? atoi(e) : cfg.switch2;
         ble_on = want > 0 && padble_start(want >= 2);
         if (want <= 0) fprintf(stderr, "[input] Switch 2 controllers over Bluetooth: off (controllers.ini switch2_bluetooth = 0)\n"); }
+    const char *after = getenv("SSBU_RUMBLE_AFTER_PUBLISH");
+    int defer_rumble = !after || strcmp(after, "0");
     int sdl = sdl_start(), xinput = !sdl && xinput_start();
     if (!sdl && !xinput && !usb_ignore && !ble_on) { fprintf(stderr, "[input] no SDL and no XInput: keyboard only\n"); return 0; }
     for (;;) {
@@ -1884,9 +1932,11 @@ static DWORD WINAPI input_thread(LPVOID unused) {
         if (InterlockedExchange(&reload_asked, 0)) config_reload(sdl);
         if (sdl) sdl_poll(fresh, names, info);
         else if (xinput) xinput_poll(fresh, names, info);
+        if (!defer_rumble) send_pad_rumble();
         if (usb_ignore) usb_poll(fresh, names, info);
         if (ble_on) ble_poll(fresh, names, info);
         publish(fresh, names, info);
+        if (defer_rumble) send_pad_rumble();
         LARGE_INTEGER due = {.QuadPart = -10000};   /* 1 ms */
 #ifdef _WIN32
         /* The first read is often ~1 ms after release. Rearming a full ms

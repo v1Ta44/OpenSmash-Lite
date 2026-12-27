@@ -15,7 +15,7 @@ class GcStateLayoutTests(unittest.TestCase):
         if not compiler:
             self.skipTest('C compiler not installed')
         source = (ROOT / 'runtime/hle_hid.c').read_text()
-        begin = source.index('static void npad_state(')
+        begin = source.index('static u64 stick_buttons(')
         end = source.index('\nHLE(', begin)
         harness = r'''
 #define _CRT_SECURE_NO_WARNINGS   /* (Windows: getenv is deprecated under -Werror, and npad_state reads it) */
@@ -53,7 +53,8 @@ static int gfx_window_focused(void) { return 1; }
 static u64 scripted_buttons(i32*x,i32*y) { (void)x;(void)y;return 0; }
 static int keyboard_slot(void) { return -1; }
 static u64 keyboard_buttons(i32*x,i32*y,i32*z,i32*w) { (void)x;(void)y;(void)z;(void)w;return 0; }
-static int menu_blocks_input(void) { return 0; }
+static int menu;
+static int menu_blocks_input(void) { return menu; }
 static volatile int input_gate;
 static int input_seq_on(void) { return 0; }
 static int64_t InterlockedIncrement64(int64_t*p) { return ++*p; }
@@ -88,6 +89,13 @@ int main(void) {
         assert(out.state.attributes==(ATTR_CONNECTED|ATTR_WIRED));
         for (unsigned j=0;j<sizeof out.guard;j++) assert(out.guard[j]==0xa5);
     }
+    for (int gate=0;gate<=1;gate++) {
+        menu=!gate; input_gate=gate;
+        npad_state((u64)(uintptr_t)&out.state,0,STYLE_GC);
+        assert(out.state.attributes==(ATTR_CONNECTED|ATTR_WIRED));
+        assert(!out.state.trigger_l && !out.state.trigger_r && !out.state.buttons && !out.state.left[0]);
+    }
+    menu=input_gate=0;
     /* FullKey keeps its reserved word and must not acquire GC trigger fields. */
     unsigned char fullkey[56]; memset(fullkey,0xa5,sizeof fullkey);
     aligned=1; remote=1;

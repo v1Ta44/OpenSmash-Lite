@@ -814,6 +814,69 @@ static void test_gc_pcmode(void) {
     CHECK(!dev_gc_pcmode(&nin), "Nintendo's own adapter is not a PC mode adapter");
 }
 
+static int z_reads;
+static int bouncing_key(int vk) { return vk == 'Z' && ++z_reads == 1; }
+
+static void test_mixed_inputs(void) {
+    i32 x = 0, y = 32767, a = 0, b = -32767;
+    load_text("[keyboard]\nA = Z\nB = Z\n");
+    u64 pressed = pad_keyboard_state(bouncing_key, &x, &y, &a, &b);
+    CHECK(z_reads == 1 && pressed == 3, "one level per key, including a two-button binding");
+    held_keys[0] = VK_RIGHT; held_keys[1] = 'J'; nheld = 2;
+    pad_keyboard_state(fake_down, &x, &y, &a, &b);
+    CHECK(x == 23170 && y == 23170 && a == -23170 && b == -23170, "both mixed diagonals on the rim");
+    load_text("[device default]\ndpad_moves = on\n");
+    Dev dev = make_dev("pad", "", "", "pad", "ps5");
+    dev_configure(&dev, NULL);
+    Raw raw = {1u << RB_DPAD_RIGHT, {0, -32768}};
+    PadState o;
+    dev_state(&dev, &raw, &o);
+    CHECK(o.lx == 23170 && o.ly == 23170, "D-pad plus left stick on the rim");
+    load_text("[keyboard]\nmovement = ssf2\n");
+    for (int i = 0; i < 20; i++) keys(&x, &y, &a, &b, 0);
+    for (int i = 0; i < 5; i++) {
+        held_keys[0] = VK_RIGHT; nheld = 1;
+        for (int j = 0; j < 7; j++) {
+            x = y = a = b = 0;
+            pad_keyboard_peek(fake_down, &x, &y, &a, &b);
+        }
+        i32 preview = x;
+        keys(&x, &y, &a, &b, 1, VK_RIGHT);
+        CHECK(x == preview && x == (i < 4 ? 19660 : 32767), "preview does not consume walk poll %d", i);
+    }
+}
+
+static void test_origin(void) {
+    for (int guard = 0; guard <= 1; guard++) {
+        stable_origin = guard;
+        Device d = {.kind = KIND_ADAPTER};
+        UCHAR report[37] = {0x21}, *p = report + 1;
+        adapter_report(&d, report, sizeof report);
+        p[0] = 0x10; p[4] = p[6] = 128; p[8] = 30;
+        for (int i = 0; i < 32; i++) {
+            p[3] = p[5] = 128 + i;
+            p[7] = i < 5 ? 65 : 30;
+            p[8] = i == 3 ? 0 : 30;
+            adapter_report(&d, report, sizeof report);
+        }
+        CHECK(d.trigger_rest[0][1] == 30, "ignore a single low trigger spike");
+        p[3] = p[5] = 128;
+        for (int v = 30; v <= 115; v++) {
+            p[7] = v;
+            adapter_report(&d, report, sizeof report);
+            CHECK((usb_ports[0].lt > 0x27ff) == (v >= (guard ? 77 : 112)), "GC guard %d, L=%d", guard, v);
+        }
+        CHECK(usb_ports[0].lx == (guard ? 0 : -8776) && usb_ports[0].rx == (guard ? 0 : -11170),
+              "slow sweep at plug-in, guard %d", guard);
+        padusb_recalibrate(0);
+        for (int i = 0; i < 40; i++) {
+            p[3] = 131 + (i & 1); p[7] = i < 32 ? 38 : 22;
+            adapter_report(&d, report, sizeof report);
+        }
+        CHECK(d.axes[0][0].centre == 131 && d.trigger_rest[0][0] == 38, "stable offsets kept, window closes");
+    }
+}
+
 int main(void) {
     _putenv("SSBU_GC_SWITCH=");   /* (the file decides here, not an environment this was started in) */
     test_keyboard();
@@ -835,6 +898,8 @@ int main(void) {
     test_dpad_moves();
     test_stick_taunts();
     test_device_sections();
+    test_mixed_inputs();
+    test_origin();
     printf("%d of %d checks passed\n", checks - failures, checks);
     return failures != 0;
 }

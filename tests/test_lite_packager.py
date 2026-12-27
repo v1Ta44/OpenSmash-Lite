@@ -366,6 +366,34 @@ class PortableTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(json.loads(state_path.read_text(encoding="utf-8"))["mods"]["SkinMod"]["enabled"], False)
 
+    def test_msvc_deps_whitelisted_and_missing_compiler_error(self):
+        from unittest import mock
+        import cc
+        import skyline
+
+        self.assertIn("tools/msvc_deps.py", release.SCRIPTS)
+        self.assertEqual(update.group("tools/msvc_deps.py"), "launcher")
+
+        tree = self.root / "missing_compiler_tree"
+        (tree / "dump/skyline").mkdir(parents=True, exist_ok=True)
+        plug_src = tree / "mods/NewPlugin/plugin.nro"
+        plug_src.parent.mkdir(parents=True, exist_ok=True)
+        plug_src.write_bytes(b"fake-nro")
+        nro_dir = tree / "build/nro/new_plug"
+        nro_dir.mkdir(parents=True, exist_ok=True)
+        (nro_dir / "manifest.tsv").write_text("", encoding="utf-8")
+        (tree / "dump/skyline/plugins.json").write_text(json.dumps({
+            "BID2": {"module": "new_plug", "mod": "NewPlugin", "file": "mods/NewPlugin/plugin.nro"}
+        }), encoding="utf-8")
+
+        with mock.patch.object(skyline, "turned_on", return_value=[("NewPlugin", str(plug_src))]), \
+             mock.patch.object(skyline, "nro_build_id", return_value="BID2"), \
+             mock.patch.object(skyline, "dll_current", return_value=False), \
+             mock.patch.object(cc, "CLANG", str(tree / "no-such-clang-cl.exe")), \
+             mock.patch.object(skyline.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "COMPILER_MISSING"):
+                skyline.cache_mod_plugins(str(tree), jobs=1, quiet=True)
+
 
 if __name__ == "__main__":
     unittest.main()

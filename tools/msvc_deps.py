@@ -534,7 +534,7 @@ def msvc_files_missing(record, folder=None):
     return missing
 
 
-def install_llvm(keep_downloads=False):
+def install_llvm(keep_downloads=False, llvm_archive=None, llvm_url=None):
     """deps\\llvm from the pinned release, unless it is there already. Returns its record."""
     record = read_record(LLVM_DIR)
     lost = llvm_programs_missing()
@@ -543,9 +543,21 @@ def install_llvm(keep_downloads=False):
         return record
     if record and lost:
         log(f"  deps\\llvm lacks {', '.join(lost)} (an antivirus may have removed it): LLVM is downloaded again")
-    archive = os.path.join(DOWNLOADS, LLVM_ASSET)
-    got = download(LLVM_URL, archive, LLVM_SHA256, LLVM_SIZE, f"LLVM {LLVM_VERSION} (clang) from GitHub",
-                   progress=Progress("LLVM", LLVM_SIZE))
+    if llvm_archive:
+        if not os.path.isfile(llvm_archive):
+            raise Failed(f"LLVM archive not found: {llvm_archive}")
+        if sha256_of(llvm_archive) != LLVM_SHA256.lower():
+            raise Failed(f"{os.path.basename(llvm_archive)} does not match the expected LLVM {LLVM_VERSION} SHA-256 ({LLVM_SHA256}).")
+        archive = llvm_archive
+        got = 0
+        log("  using local LLVM archive (SHA-256 verified)")
+    else:
+        source_url = llvm_url or os.environ.get("OPENSMASH_LLVM_URL") or LLVM_URL
+        if source_url != LLVM_URL and not source_url.startswith("https://"):
+            raise Failed("Custom LLVM URL must use https://")
+        archive = os.path.join(DOWNLOADS, LLVM_ASSET)
+        got = download(source_url, archive, LLVM_SHA256, LLVM_SIZE, f"LLVM {LLVM_VERSION} (clang) from GitHub",
+                       progress=Progress("LLVM", LLVM_SIZE))
     log("    SHA-256 matches the release; unpacking clang-cl, lld-link, llvm-lib and clang's headers")
     partial = fresh(LLVM_DIR + ".partial")
     count = 0
@@ -573,7 +585,7 @@ def install_llvm(keep_downloads=False):
               "installed": datetime.datetime.now().isoformat(timespec="seconds")}
     write_record(partial, record)
     put_in_place(partial, LLVM_DIR)
-    if not keep_downloads:
+    if not llvm_archive and not keep_downloads:
         os.remove(archive)
     log(f"  deps\\llvm: LLVM {LLVM_VERSION}, {count} files, {record['disk_bytes'] / 1e6:.0f} MB")
     return record
@@ -810,6 +822,52 @@ def plan():
         f"and the .cab files they name (their sizes are known once the .msi files are read)")
 
 
+def status_info():
+    """Structured local status (no network calls) for launchers and automation."""
+    import cc
+    llvm_rec = read_record(LLVM_DIR)
+    llvm_missing = llvm_programs_missing() if llvm_rec else []
+    msvc_rec = read_record(MSVC_DIR)
+    msvc_missing = msvc_files_missing(msvc_rec) if msvc_rec else []
+    clang_cmd, winsysroot, toolchain_desc = cc._find_toolchain()
+    clang_path = clang_cmd if os.path.isfile(clang_cmd) else (shutil.which(clang_cmd) or "")
+    llvm_ok = bool(llvm_rec and llvm_rec.get("version") == LLVM_VERSION and not llvm_missing)
+    msvc_ok = bool(msvc_rec and not msvc_missing)
+    bundled_ready = llvm_ok and msvc_ok
+    ready = bool(clang_path) and (bundled_ready if winsysroot else True)
+    return {
+        "ready": ready,
+        "bundled_ready": bundled_ready,
+        "toolchain": toolchain_desc if clang_path else "",
+        "clang": clang_path,
+        "llvm": {
+            "installed": llvm_ok,
+            "present": bool(llvm_rec or os.path.isdir(LLVM_DIR)),
+            "version": (llvm_rec or {}).get("version", ""),
+            "expected_version": LLVM_VERSION,
+            "missing": llvm_missing,
+            "disk_bytes": int((llvm_rec or {}).get("disk_bytes") or 0),
+            "url": LLVM_URL,
+            "asset": LLVM_ASSET,
+            "sha256": LLVM_SHA256,
+            "size": LLVM_SIZE,
+        },
+        "msvc": {
+            "installed": msvc_ok,
+            "present": bool(msvc_rec or os.path.isdir(MSVC_DIR)),
+            "msvc": (msvc_rec or {}).get("msvc", ""),
+            "sdk": (msvc_rec or {}).get("sdk", ""),
+            "visual_studio": (msvc_rec or {}).get("visual_studio", ""),
+            "missing": msvc_missing,
+            "disk_bytes": int((msvc_rec or {}).get("disk_bytes") or 0),
+            "license": (msvc_rec or {}).get("license", ""),
+            "license_accepted": (msvc_rec or {}).get("license_accepted", ""),
+        },
+        "download_mb_estimate": 575,
+        "disk_mb_estimate": 560,
+    }
+
+
 def status():
     for folder, name in ((LLVM_DIR, "deps\\llvm"), (MSVC_DIR, "deps\\msvc")):
         r = read_record(folder)
@@ -850,7 +908,7 @@ def agree(accept=False):
     return ask_license(channel["license"]), channel
 
 
-def install(accept=False, keep_downloads=False, agreed=None):
+def install(accept=False, keep_downloads=False, agreed=None, llvm_archive=None, llvm_url=None):
     """Both folders, each unless it is there: LLVM from GitHub and Microsoft's packages at the same
     time, then the test build. `agreed`: agree()'s answer, when it was asked already (the build
     asks at its first step and downloads later). 0 done, 2 declined (nothing downloaded)."""
@@ -860,7 +918,10 @@ def install(accept=False, keep_downloads=False, agreed=None):
         return 2
     t0 = time.time()
     with ThreadPoolExecutor(1) as other:
-        llvm = other.submit(install_llvm, keep_downloads)
+        if llvm_archive or llvm_url:
+            llvm = other.submit(install_llvm, keep_downloads, llvm_archive, llvm_url)
+        else:
+            llvm = other.submit(install_llvm, keep_downloads)
         msvc = install_msvc(channel, keep_downloads) if channel else read_record(MSVC_DIR)
         llvm = llvm.result()
     if not channel:
@@ -883,10 +944,16 @@ def main():
     ap.add_argument("--accept-license", action="store_true",
                     help="accept Microsoft's license terms without asking (only if you have read and accept them)")
     ap.add_argument("--keep-downloads", action="store_true", help="keep what was downloaded in deps\\downloads")
+    ap.add_argument("--json", action="store_true", help="print status as JSON")
+    ap.add_argument("--llvm-archive", help="path to a local verified LLVM .tar.zst archive")
+    ap.add_argument("--llvm-url", help="HTTPS mirror URL for the pinned LLVM .tar.zst archive")
     a = ap.parse_args()
     try:
         if a.command == "install":
-            return install(a.accept_license, a.keep_downloads)
+            return install(a.accept_license, a.keep_downloads, llvm_archive=a.llvm_archive, llvm_url=a.llvm_url)
+        if a.command == "status" and a.json:
+            print(json.dumps(status_info()), flush=True)
+            return 0
         {"plan": plan, "status": status, "remove": remove}[a.command]()
     except (Failed, OSError, ValueError) as e:   # (OSError: the network, the disk; ValueError: an answer that is not JSON)
         log(f"\nERROR: {e}")

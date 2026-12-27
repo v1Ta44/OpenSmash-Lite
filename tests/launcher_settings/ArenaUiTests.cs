@@ -121,7 +121,7 @@ static partial class Tests
         Check(Ids("error-opensmash-data").Take(2).SequenceEqual(new[] { "arena:verify", "arena:retry" }) && Ids("error-opensmash-data").Contains("arena:details"),
             "15 (opensmash_files): VERIFY GAME FILES, RETRY, DETAILS");
         Check(((string)Call("ArenaErrorText", S("error-opensmash-data").ErrorName)!).StartsWith("OpenSmash's game data is damaged"), "15: its own sentence");
-        Check(Ids("error-sign-in").Take(2).SequenceEqual(new[] { "arena:signin", "arena:offline" }), "online without an account: SIGN IN, PLAY OFFLINE");
+        Check(Ids("error-sign-in").First() == "arena:offline" && !Ids("error-sign-in").Contains("arena:signin"), "Lite offers offline play without the removed account action");
         // OpenSmash's game running: SSBU Arena's PLAY off
         Set("_waitingForGame", true);
         var off = ((System.Collections.IList)Call("ArenaButtons", S("ready"))!).Cast<object>().ToList();
@@ -187,8 +187,7 @@ static partial class Tests
     }
 
     /// <summary>the PLAY page above the status bar, without scrolling, at the default 1280x720 and at the smallest
-    /// window (854x480), with the RANKED card and without it (OPENSMASH_ARENA_CARD=0); the play cards taller than the
-    /// RANKED card. LAUNCHER_TEST_PLAY_SHOTS=<folder>: its pictures.</summary>
+    /// window (854x480), including the legacy OPENSMASH_ARENA_CARD=0 configuration. LAUNCHER_TEST_PLAY_SHOTS=<folder>: its pictures.</summary>
     static void PlayPageFits(LauncherForm form, List<(string Name, ArenaState State)> states, string? outDir)
     {
         var type = typeof(LauncherForm);
@@ -236,14 +235,12 @@ static partial class Tests
                     Show(st);
                     string? pic = w == 1280 ? "play-" + st + ".png" : st == "ready" ? "play-ready-smallest-854x480.png" : null;
                     var r = Paint(w, h, pic);
-                    // (while SSBU Arena's game runs the three are not live: only the RANKED card's area is there)
-                    var cards = r.Where(x => x.Width < w * 0.6f && x.Height > 100f * h / 720).ToList();
-                    Check(r.Length >= (st == "playing" ? 1 : 4) && r.All(x => x.Bottom <= status + 0.5f), $"play page {w}x{h}, {st}: the cards above the status bar");
-                    if (cards.Count > 0)
-                    {
-                        float top = cards.Min(x => x.Height), arena = r.First(x => x.Width > w * 0.6f).Height;
-                        Check(top > arena, $"play page {w}x{h}, {st}: the play cards taller than RANKED ({top:0} > {arena:0})");
-                    }
+                    // Lite has only the play grid. Arena play disables all launch actions.
+                    int count = st == "playing" ? 0 : OpenSmash.Core.YuzuRoomSettings.Supported ? 4 : 3;
+                    Check(r.Length == count && r.All(x => x.Bottom <= status + 0.5f && x.Width < w * 0.6f && x.Height > 100f * h / 720),
+                          $"play page {w}x{h}, {st}: {count} live cards above the status bar");
+                    for (int i = 0; i < r.Length; i++)
+                        Check(!r.Skip(i + 1).Any(r[i].IntersectsWith), $"play page {w}x{h}, {st}: card {i} does not overlap");
                 }
                 Environment.SetEnvironmentVariable("OPENSMASH_ARENA_CARD", "0");
                 var two = Paint(w, h, w == 1280 ? "play-no-arena.png" : "play-no-arena-smallest-854x480.png");

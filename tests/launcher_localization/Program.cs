@@ -144,8 +144,10 @@ static class Tests
             Until(() => initialize.IsCompleted, "browser control initializes", 60);
             initialize.GetAwaiter().GetResult();
             var core = view.CoreWebView2;
+            var requestedUrls = new System.Collections.Concurrent.ConcurrentQueue<string>();
             core.AddWebResourceRequestedFilter("*", Microsoft.Web.WebView2.Core.CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += (_, e) => {
+                requestedUrls.Enqueue(e.Request.Uri);
                 var body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"_aRecords\":[],\"_nRecordCount\":0}"));
                 e.Response = core.Environment.CreateWebResourceResponse(body, 200, "OK", "Content-Type: application/json");
             };
@@ -161,14 +163,42 @@ static class Tests
                 Until(() => task.IsCompleted, "browser script completes");
                 return System.Text.Json.JsonSerializer.Deserialize<string>(task.GetAwaiter().GetResult()) ?? "";
             }
+            string LastIndexUrl() => requestedUrls.ToArray().LastOrDefault(u => u.Contains("/apiv12/") && u.Contains("/Index?")) ?? "";
+            void WaitForUrl(Func<string, bool> match, string message) => Until(() => match(LastIndexUrl()), message, 10);
+
             Check(Script("document.querySelector('option').textContent") == "最新发布", "browser uses shared Chinese catalog");
             Check(Script("document.documentElement.lang") == "zh-CN", "browser document language matches selection");
             Check(Script("document.querySelector('option').value") == "Generic_Newest", "browser option value is not translated");
+            Check(Script("document.querySelector('#fighterLabel').textContent") == "全部角色", "browser fighter filter defaults to localized All fighters");
             Check(Script("document.querySelector('#dTitle').textContent='Settings'; document.querySelector('#dTitle').textContent") == "Settings", "remote mod title stays verbatim");
             Script("window.__opensmashSetLocale({language:'en',messages:{}}); 'ok'");
             Check(Script("document.querySelector('option').textContent") == "Newest", "browser restores original English without reload");
+            Check(Script("document.querySelector('#fighterLabel').textContent") == "All fighters", "browser fighter filter restores English label");
             string pager = Script("document.querySelector('#pageInfo').textContent");
             Check(pager.StartsWith("Page ") || pager == "Loading…", "browser dynamic pager follows language changes");
+
+            // Fighter filter flow: Chinese alias search -> auto-switch to Skins exact category -> combine with keyword -> clear -> movesets fallback.
+            requestedUrls.Clear();
+            Script("document.querySelector('#fighterBtn').click(); 'ok'");
+            Check(Script("String(document.querySelector('#fighterMenu').hidden)") == "false", "fighter menu opens");
+            Script("(() => { const fs = document.querySelector('#fighterSearch'); fs.value = '罗伊'; fs.dispatchEvent(new Event('input')); })(); 'ok'");
+            Check(Script("String(document.querySelectorAll('#fighterList [data-fighter-id=\"7563\"]').length)") == "1", "fighter search matches Chinese name");
+            Script("document.querySelector('#fighterList [data-fighter-id=\"7563\"]').click(); 'ok'");
+            Check(Script("document.querySelector('.tab.active').dataset.category") == "skins", "selecting fighter on All switches to Skins tab");
+            Check(Script("String(document.querySelector('#fighterClear').hidden)") == "false", "fighter clear button appears when filtered");
+            WaitForUrl(u => u.Contains("/apiv12/Mod/Index") && u.Contains("Generic_Category%5D=7563"), "fighter filter queries exact Roy Skins category");
+
+            Script("(() => { const s = document.querySelector('#search'); s.value = 'Firefly'; s.dispatchEvent(new Event('input')); })(); 'ok'");
+            WaitForUrl(u => u.Contains("Generic_Category%5D=7563") && u.Contains("Generic_Name%5D=contains%2CFirefly"), "fighter filter combines with keyword search");
+
+            Script("(() => { const s = document.querySelector('#search'); s.value = ''; s.dispatchEvent(new Event('input')); })(); 'ok'");
+            Script("document.querySelector('#fighterClear').click(); 'ok'");
+            Check(Script("String(document.querySelector('#fighterClear').hidden)") == "true" && Script("document.querySelector('#fighterLabel').textContent") == "All fighters", "fighter clear resets button");
+            WaitForUrl(u => u.Contains("Generic_Category%5D=3330") && !u.Contains("7563"), "clearing fighter keeps Skins category without fighter id");
+
+            Script("document.querySelector('.tab[data-category=\"movesets\"]').click(); 'ok'");
+            Script("document.querySelector('#fighterBtn').click(); document.querySelector('#fighterList [data-fighter-id=\"7615\"]').click(); 'ok'");
+            WaitForUrl(u => u.Contains("Generic_Category%5D=3325") && u.Contains("Generic_Name%5D=contains%2CPyra"), "movesets tab falls back to fighter query filter");
         }
         catch (Microsoft.Web.WebView2.Core.WebView2RuntimeNotFoundException)
         {

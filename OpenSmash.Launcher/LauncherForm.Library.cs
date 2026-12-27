@@ -33,6 +33,8 @@ public partial class LauncherForm
         _libraryError = true;
         _libraryNote = UiLocale.Text("Operation failed.");
         _libraryDetail = UiLocale.Text(error.Message);
+        if (OpenSmash.Core.NativeCompiler.IsMissingCompilerError(error.Message))
+            PromptMissingCompiler(error.Message);
     }
 
     void AskLibrary(string prompt, string detail, Func<Task<string>> action)

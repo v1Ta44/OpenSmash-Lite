@@ -1,4 +1,5 @@
-"""The delay from a press to the first picture that shows it, end to end in the runtime (SSBU_LAT_TRACE).
+"""Timing from a game pad read to the corresponding present call (SSBU_LAT_TRACE).
+This is a frame-label proxy, not a measurement of a physical button or the first changed pixel.
 
     python tools/latency_trace.py <trace> [--game G] [--json]
     python tools/latency_trace.py --calibrate <trace> <pictures> <reference trace> <reference pictures>
@@ -6,7 +7,8 @@
 <trace>: SSBU_LAT_TRACE of a run (runtime/ipc_vi.c). Every line carries the game's own logic frame (its frame counter,
 read on the thread that reads the pads or submits the work), never a count of pictures shown, so two runs, two back
 ends or two display modes are compared frame for frame whatever their pacing:
-  R <ms> <ms of the refresh>                 a refresh signalled to the game (low_latency holds it after the refresh)
+  R <ms> <ms of the refresh> [planned hold ms, margin ms, cumulative late count]
+  V <ms> <slot> <address> <serial> <queued> <written> <tick> <presented>   index 0 handoff
   I <ms> <logic frame>                       player 1's first pad read of a logic frame
   P <ms> <shown> <fight frame> <buttons> <logic frame>   player 1's buttons changed (as the game reads them)
   Q <ms> <logic frame> <fight on>            a frame queued
@@ -25,8 +27,10 @@ What it gives (fight frames only):
   whose draws show that state: found once with --calibrate), and the time from the read to that present. Frames run again
   (run-ahead, rollback) keep the count of the real-time frame they stand in for, so a press that run-ahead shows a
   frame early is found in the picture of an earlier frame. Without C lines (no SSBU_FIGHT_HASH): a + --game G.
-  A picture is on the monitor at its next refresh after the present: up to one refresh more, which a hidden window
-  cannot see.
+  Compositor buffering, scanout and panel response are outside this trace.
+- input gaps and ideal pulse coverage: for uniformly phased pulses in the measured interval, how often a first
+  logic-frame read falls inside the pulse. Assumes instantaneous delivery, no edge latch and one read per frame.
+  Hardware report phase and missed host polls are not modelled.
 
 --calibrate: two runs of the same deterministic fight (SSBU_DETERMINISTIC=1 SSBU_FIXED_SEED=1, Direct3D 11 with
 SSBU_PRESENT_HASH), one with presses and one without. Pictures are matched by their logic frame counted from the
@@ -45,7 +49,7 @@ RENDER_FRAMES = 0   # (the picture drawn in the frame whose logic changed the st
 
 
 def read_trace(path):
-    t = {'R': [], 'T': [], 'Q': [], 'I': {}, 'P': [], 'S': [], 'C': []}
+    t = {'R': [], 'T': [], 'Q': [], 'I': {}, 'P': [], 'S': [], 'C': [], 'holds': [], 'V': []}
     with open(path, encoding='utf-8', errors='replace') as f:
         for line in f:
             p = line.split()
@@ -55,6 +59,10 @@ def read_trace(path):
                     t['R'].append(float(p[1]))
                     if len(p) >= 3 and float(p[2]) > 0:
                         t['T'].append(float(p[2]))
+                    if len(p) >= 6:
+                        t['holds'].append((float(p[1]), float(p[3]), float(p[4]), int(p[5])))
+                elif k == 'V' and len(p) >= 9:
+                    t['V'].append((float(p[1]), int(p[8])))
                 elif k == 'Q' and len(p) >= 4:
                     t['Q'].append((float(p[1]), int(p[2]), int(p[3])))
                 elif k == 'I' and len(p) >= 3:
@@ -82,7 +90,35 @@ def stats(xs):
         return None
     q = lambda f: xs[min(len(xs) - 1, int(f * len(xs)))]
     return {'n': len(xs), 'median': statistics.median(xs), 'mean': statistics.fmean(xs), 'p10': q(0.1), 'p90': q(0.9),
-            'min': xs[0], 'max': xs[-1], 'sd': statistics.pstdev(xs)}
+            'p99': q(0.99), 'min': xs[0], 'max': xs[-1], 'sd': statistics.pstdev(xs)}
+
+
+def cadence(t, lo, hi, shown):
+    reads = sorted(ms for k, ms in t['I'].items() if lo <= k <= hi)
+    intervals = [b - a for a, b in zip(reads, reads[1:])]
+    span = sum(intervals)
+    # The last width ms before each read are visible, capped at the preceding interval.
+    coverage = {f'{width:g}': sum(min(dt, width) for dt in intervals) / span
+                for width in (2, 4, 8, FRAME_MS)} if span else {}
+    result = {'input_gap_ms': stats(intervals), 'ideal_pulse_coverage': coverage}
+    queued = [ms for ms, k, _ in t['Q'] if lo <= k <= hi]
+    if queued:
+        start, end = min(queued), max(queued)
+        holds = [h for h in t.get('holds', []) if start <= h[0] <= end]
+        if holds:
+            result['planned_hold_ms'] = stats([h[1] for h in holds])
+            result['margin_ms'] = stats([h[2] for h in holds])
+            result['late_delta'] = holds[-1][3] - holds[0][3]
+        handoffs = [ok for ms, ok in t.get('V', []) if start <= ms <= end]
+        if handoffs:
+            result['missed_handoffs'] = handoffs.count(0)
+    # The previous S call and the time after its return partition a long interval.
+    # No attribution to a specific driver wait or lock without an independent trace.
+    result['long_gaps'] = [
+        {'picture': b[3], 'picture_step': b[3] - a[3], 'gap_ms': b[0] - a[0],
+         'previous_call_ms': a[1] - a[0], 'after_return_ms': b[0] - a[1]}
+        for a, b in zip(shown, shown[1:]) if b[0] - a[0] > 1.5 * FRAME_MS]
+    return result
 
 
 def analyse(t, game=GAME_FRAMES, render=RENDER_FRAMES):
@@ -97,6 +133,7 @@ def analyse(t, game=GAME_FRAMES, render=RENDER_FRAMES):
         span = (300 if max(ticks) > 600 else 0, max(ticks))   # (past the first seconds of the start)
     lo, hi = span
     shown = [s for s in t['S'] if s[4] and lo <= s[3] <= hi]
+    res.update(cadence(t, lo, hi, shown))
     res['fight_pictures'] = len(shown)
     res['known'] = sum(1 for s in t['S'] if lo <= s[2] <= hi and s[4]) / max(1, sum(1 for s in t['S'] if lo <= s[2] <= hi))
     age = [s[0] - t['I'][s[3]] for s in shown if s[3] in t['I']]
@@ -126,7 +163,7 @@ def analyse(t, game=GAME_FRAMES, render=RENDER_FRAMES):
     gaps = [b[0] - a[0] for a, b in zip(shown, shown[1:])]
     if gaps:
         res['present_gap_ms'] = stats(gaps)
-        res['gaps_over_1_5_frames'] = sum(1 for g in gaps if g > 1.5 * FRAME_MS)
+        res['gaps_over_1_5_frames'] = len(res['long_gaps'])
     pd = [s[1] - s[0] for s in shown]
     res['present_call_ms'] = stats(pd)
     # how the age is spread: refresh -> pad read, pad read -> the next frame queued, queued -> present
@@ -183,6 +220,16 @@ def report(path, r, game):
     if r.get('present_gap_ms'):
         print(f"  present gaps: {fmt(r['present_gap_ms'], frames=False)}; over 1.5 frames: {r['gaps_over_1_5_frames']}")
     print(f"  present call: {fmt(r['present_call_ms'], frames=False)}")
+    if r['input_gap_ms']:
+        print(f"  first-read gaps: {fmt(r['input_gap_ms'], frames=False)}, p99 {r['input_gap_ms']['p99']:.2f} ms")
+        print("  ideal pulse coverage: " + ", ".join(f"{w} ms {p:.1%}" for w, p in r['ideal_pulse_coverage'].items()))
+    if 'planned_hold_ms' in r:
+        print(f"  planned hold mean {r['planned_hold_ms']['mean']:.2f} ms, margin mean {r['margin_ms']['mean']:.2f} ms, late count delta {r['late_delta']}")
+    if 'missed_handoffs' in r:
+        print(f"  missed handoffs: {r['missed_handoffs']}")
+    if r['long_gaps']:
+        gap = max(r['long_gaps'], key=lambda g: g['gap_ms'])
+        print(f"  longest gap ends at picture {gap['picture']}: previous call {gap['previous_call_ms']:.2f} ms, after return {gap['after_return_ms']:.2f} ms")
     if r.get('tick_to_read_ms'):
         print(f"  spread: refresh tick -> pad read (low_latency's hold in it) {fmt(r['tick_to_read_ms'], frames=False)}")
     print(f"  spread: signal -> pad read {fmt(r['refresh_to_read_ms'], frames=False)}")

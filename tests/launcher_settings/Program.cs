@@ -54,6 +54,7 @@ static partial class Tests
                 return 0;
             }
             LibraryChecks(Path.Combine(root, "library"));
+            CompilerChecks(Path.Combine(root, "compiler"));
             if (args.SequenceEqual(new[] { "--library" })) return 0;
             Lobby();
             SetupReportChecks(Path.Combine(root, "setup reports"));   // (v0.5.5: SetupReportTests.cs)
@@ -63,6 +64,9 @@ static partial class Tests
             SameFilesAsTheGame(Path.Combine(root, "sync"));
             Profiles();
             Remap(Path.Combine(root, "remap"));
+            // The fake GitHub handlers need an explicit fork. Lite has no default upstream.
+            Environment.SetEnvironmentVariable("OPENSMASH_REPO", "fixture/OpenSmash-Lite");
+            Environment.SetEnvironmentVariable("OPENSMASH_NOTICES_URL", null);
             NoticeChecks(Path.Combine(root, "notices"));   // (NoticeTests.cs: notices from the team)
             ShaderRebuild(Path.Combine(root, "shaders"));
             UpdateChannel().GetAwaiter().GetResult();
@@ -365,11 +369,11 @@ static partial class Tests
             foreach (var row in SettingDefaults.Table.Where(r => r.Key != ""))
                 Check(values[row.Key] == row.Default || (row.Key == "renderer" && values[row.Key] == SettingDefaults.Renderer(row.Default)),
                       $"fresh: {row.Key} shows the game's default {row.Default} (shows {values.GetValueOrDefault(row.Key)})");
-            // (the official lobby is the launchers' default: an unset online_server.txt is written "auto", nothing else)
-            Check(values["lobby"] == "auto" && values["direct"] == "off" && values["code"] == "" && values["server"] == "" && values["name"] == "", "fresh: no online file is the official lobby, direct off");
+            // Lite persists the offline selection. Direct connections only apply to an active room.
+            Check(values["lobby"] == "offline" && values["direct"] == "on" && values["code"] == "" && values["server"] == "" && values["name"] == "", "fresh: offline, default direct preference");
             call("PersistSettings");
-            Check(Files(repo).SequenceEqual(new[] { "online_server.txt" }) && File.ReadAllText(Path.Combine(repo, "online_server.txt")).Trim() == "auto",
-                  "fresh: only the official lobby's line is written (" + string.Join(", ", Files(repo)) + ")");
+            Check(Files(repo).SequenceEqual(new[] { "online_server.txt" }) && File.ReadAllText(Path.Combine(repo, "online_server.txt")).Trim() == "off",
+                  "fresh: only the offline line is written (" + string.Join(", ", Files(repo)) + ")");
             File.Delete(Path.Combine(repo, "online_server.txt"));
         }
         File.WriteAllText(Path.Combine(repo, "online_server.txt"), "# comment\nauto\n");   // (what the download comes with)
@@ -451,6 +455,13 @@ static partial class Tests
             Write("window", "borderless");
             Check(File.ReadAllText(display) == "; the game's\nwindow = borderless   ; mine\nrenderer = d3d11\nrenderer_menu = vulkan\nshow_advanced = 1\n",
                   "one key changed in place, its comment and the menu's own keys kept: " + File.ReadAllText(display));
+            foreach (var mode in new[] { "low", "stable", "auto" })
+            {
+                Write("latency_mode", mode);
+                call("ReadSettings");
+                Check(values["latency_mode"] == mode && File.ReadAllText(display).Contains("latency_mode = " + mode)
+                      && !File.ReadAllText(display).Contains("latency = "), "presentation timing round trip, queue untouched: " + mode);
+            }
             Write("renderer", "direct3d11");
             Check(File.ReadAllText(display).Contains("renderer = direct3d11\nrenderer_menu = direct3d11\n"), "the renderer written as the menu writes it (renderer_menu too)");
             Write("background", "0");
@@ -558,7 +569,7 @@ static partial class Tests
         public HttpStatusCode Api = HttpStatusCode.OK;
         public string? ApiTag = "v0.4.1";
         public bool ApiDown, PageDown;
-        public string PageLands = "/OpenSmash-Ultimate/OpenSmash-Ultimate/releases/tag/v0.4.1";
+        public string PageLands = "/fixture/OpenSmash-Lite/releases/tag/v0.4.1";
         public int PageAsked;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -640,13 +651,13 @@ static partial class Tests
         r = new Releases { Api = HttpStatusCode.Forbidden };
         got = await Ask(r);
         Check(got.Tag == "v0.4.1" && r.PageAsked == 1, "the API's hourly limit: github.com's releases/latest page gives the tag");
-        r = new Releases { ApiDown = true, PageLands = "/OpenSmash-Ultimate/OpenSmash-Ultimate/releases" };
+        r = new Releases { ApiDown = true, PageLands = "/fixture/OpenSmash-Lite/releases" };
         got = await Ask(r);
         Check(got.Tag == null && got.NoRelease, "no network to the API, the page lands on the release list: no release");
         r = new Releases { Api = HttpStatusCode.Forbidden, PageDown = true };
         got = await Ask(r);
         Check(!got.Known && got.Problem.Contains("403"), "neither answers: not known, with the API's reason (" + got.Problem + ")");
-        r = new Releases { ApiTag = null, PageLands = "/OpenSmash-Ultimate/OpenSmash-Ultimate/releases/tag/v0.4.2" };
+        r = new Releases { ApiTag = null, PageLands = "/fixture/OpenSmash-Lite/releases/tag/v0.4.2" };
         got = await Ask(r);
         Check(got.Tag == "v0.4.2", "an API answer naming no release: the page");
         Check(ProjectSetup.ReleaseTagFromPath("/O/R/releases/tag/v1.0%2Bx") == "v1.0+x" && ProjectSetup.ReleaseTagFromPath("/O/R/releases") == null,

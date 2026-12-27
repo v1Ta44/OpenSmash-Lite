@@ -102,7 +102,7 @@ static int release_due(void) {
 }
 
 /* (the output's thread) the next `len` bytes the device plays */
-static void feed(u8 *out, u32 len) {
+static u64 feed(u8 *out, u32 len) {
     EnterCriticalSection(&audio.lock);
     u64 queued = audio.wpos - audio.rpos;
     if (audio.dry && queued >= audio.lead / 2) audio.dry = 0;
@@ -125,6 +125,7 @@ static void feed(u8 *out, u32 len) {
     if (dry && (dry <= 10 || dry % 100 == 0 || audio_log))
         fprintf(stderr, "[audio] the game's sound ran out at %.3f s (%llu times so far): waiting for %u ms of it\n",
                 rt_now_ns() / 1e9, (unsigned long long)dry, audio.lead / (RATE / 1000 * FRAME) / 2);
+    return queued / FRAME;   /* before consumption, sampled under the existing lock */
 }
 
 /* ---- the null clock: no device, the sound taken in real time and dropped */
@@ -246,6 +247,10 @@ static DWORD WINAPI wasapi_thread(void *arg) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     Wasapi w = {0};
+    const char *stats = getenv("SSBU_AUDIO_STATS");
+    int measure = stats && *stats == '1';
+    u64 queued_sum = 0, padding_sum = 0;
+    unsigned samples = 0;
     w.ready = CreateEventA(NULL, FALSE, FALSE, NULL);
     int ok = SUCCEEDED(CoCreateInstance(&CLSID_MMDeviceEnumerator_, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator_, (void **)&w.devices)) &&
              (wasapi_open(&w) || wasapi_stay);
@@ -280,8 +285,19 @@ static DWORD WINAPI wasapi_thread(void *arg) {
         if (SUCCEEDED(hr) && (n = w.frames - padding) > 0) {
             hr = IAudioRenderClient_GetBuffer(w.render, n, &data);
             if (SUCCEEDED(hr)) {
-                feed(data, n * FRAME);
+                u64 queued = feed(data, n * FRAME);
                 hr = IAudioRenderClient_ReleaseBuffer(w.render, n, 0);
+                if (measure && SUCCEEDED(hr)) {
+                    queued_sum += queued;
+                    padding_sum += padding;
+                    if (++samples == 100) {
+                        double per_ms = samples * (RATE / 1000.0);
+                        fprintf(stderr, "[audio] 100 refills: queued %.2f ms, padding %.2f ms, dry %llu\n",
+                                queued_sum / per_ms, padding_sum / per_ms, (unsigned long long)audio.dry_count);
+                        samples = 0;
+                        queued_sum = padding_sum = 0;
+                    }
+                }
             }
         }
         now = rt_now_ns();

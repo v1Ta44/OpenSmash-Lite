@@ -120,6 +120,102 @@
   }
   .select option { background: #101216; color: var(--text); letter-spacing: 0; }
 
+  /* ---------------- fighter filter ---------------- */
+  .fighter-wrap { position: relative; display: flex; align-items: center; gap: .8rem; padding-bottom: .85rem; flex: 0 0 auto; }
+  .fighter-btn {
+    display: inline-flex; align-items: center; gap: .7rem;
+    background: transparent; border: 0; padding: 0;
+    color: var(--text);
+    font: 1.2rem var(--display);
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    cursor: pointer;
+    outline: none;
+    max-width: 18rem;
+    transition: color .15s;
+  }
+  .fighter-btn:hover, .fighter-btn:focus-visible { color: #fff; }
+  .fighter-btn.active { color: var(--accent); }
+  .fighter-btn #fighterLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fighter-caret {
+    flex: 0 0 auto;
+    width: .58rem; height: .58rem;
+    border-right: 1px solid var(--muted);
+    border-bottom: 1px solid var(--muted);
+    transform: translateY(-18%) rotate(45deg);
+    pointer-events: none;
+  }
+  .fighter-btn.active .fighter-caret { border-color: var(--accent); }
+  .fighter-clear {
+    background: transparent; border: 0; padding: 0 .25rem;
+    color: var(--muted); font: 1.5rem/1 var(--body);
+    cursor: pointer; transition: color .15s;
+  }
+  .fighter-clear:hover { color: #fff; }
+  .fighter-menu {
+    position: absolute;
+    top: calc(100% + .4rem);
+    right: 0;
+    width: 29rem;
+    max-height: 39rem;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    background: rgba(16,18,22,.98);
+    border: 1px solid var(--line);
+    border-radius: .6rem;
+    box-shadow: 0 18px 46px rgba(0,0,0,.72);
+    overflow: hidden;
+  }
+  .fighter-search {
+    flex: 0 0 auto;
+    width: 100%;
+    padding: 1rem 1.2rem;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--line-soft);
+    color: var(--text);
+    font: 1.25rem var(--body);
+    outline: none;
+    transition: border-color .15s;
+  }
+  .fighter-search::placeholder { color: var(--dim); }
+  .fighter-search:focus { border-bottom-color: var(--accent); }
+  .fighter-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: .4rem;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255,59,59,.55) transparent;
+  }
+  .fighter-list::-webkit-scrollbar { width: 7px; }
+  .fighter-list::-webkit-scrollbar-thumb { background: rgba(255,59,59,.45); border-radius: 4px; }
+  .fighter-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: .8rem;
+    padding: .65rem .8rem;
+    border: 0;
+    border-radius: .35rem;
+    background: transparent;
+    color: var(--text);
+    font: 1.25rem var(--body);
+    text-align: left;
+    cursor: pointer;
+    transition: background .12s, color .12s;
+  }
+  .fighter-item:hover, .fighter-item.hi { background: rgba(255,255,255,.07); }
+  .fighter-item.active { background: rgba(255,59,59,.16); color: #fff; }
+  .fighter-ico { width: 2.2rem; height: 2.2rem; object-fit: contain; flex: 0 0 auto; border-radius: .2rem; }
+  .fighter-ico-ph { width: 2.2rem; height: 2.2rem; flex: 0 0 auto; }
+  .fighter-names { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: .1rem; }
+  .fighter-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fighter-sub { font-size: 1.02rem; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fighter-count { font: 1.05rem var(--body); color: var(--dim); flex: 0 0 auto; }
+  .fighter-empty { padding: 2rem 1rem; text-align: center; color: var(--dim); font-size: 1.2rem; }
+
   /* ---------------- category tabs ---------------- */
   .tabs {
     display: flex;
@@ -894,6 +990,18 @@
       </svg>
       <input id="search" class="search" type="search" placeholder="Search GameBanana mods…" autocomplete="off" spellcheck="false">
     </div>
+    <div class="fighter-wrap" id="fighterWrap">
+      <span class="sort-label">Fighter</span>
+      <button type="button" class="fighter-btn" id="fighterBtn" aria-haspopup="listbox" aria-expanded="false">
+        <span id="fighterLabel">All fighters</span>
+        <span class="fighter-caret" aria-hidden="true"></span>
+      </button>
+      <button type="button" class="fighter-clear" id="fighterClear" title="Clear fighter filter" hidden>×</button>
+      <div class="fighter-menu" id="fighterMenu" hidden>
+        <input id="fighterSearch" class="fighter-search" type="search" placeholder="Search fighter…" autocomplete="off" spellcheck="false">
+        <div class="fighter-list" id="fighterList" role="listbox"></div>
+      </div>
+    </div>
     <div class="sort-wrap">
       <span class="sort-label">Sort</span>
       <select id="sort" class="select" title="Sort order">
@@ -975,7 +1083,11 @@
 <script>
 "use strict";
 
-window.addEventListener("opensmashlocalechange", () => renderPager());
+window.addEventListener("opensmashlocalechange", () => {
+  renderPager();
+  renderFighterButton();
+  if (state.fighterMenuOpen) renderFighterList();
+});
 
 /* ------------------------------------------------------------------ *
  * Bridge to the WinForms host (no-ops when opened in a plain browser)
@@ -1056,8 +1168,162 @@ const CATEGORIES = [
 
 const PER_PAGE = 20;
 
+const FIGHTERS = [
+  { id: 7607, name: "Banjo & Kazooie", zh: "班卓熊与卡祖伊", alias: "banjo kazooie bk 班卓 卡祖伊", query: "Banjo" },
+  { id: 7586, name: "Bayonetta", zh: "贝优妮塔", alias: "bayo 贝姐 猎天使魔女" },
+  { id: 7527, name: "Bowser", zh: "库巴", alias: "koopa 酷霸王 库霸王" },
+  { id: 7530, name: "Bowser Jr.", zh: "库巴Jr.", alias: "koopajr 小库巴 库巴二世 酷霸王jr", query: "Bowser Jr" },
+  { id: 7609, name: "Byleth", zh: "贝雷特 / 贝雷丝", alias: "master 贝老师 贝雷特 贝雷丝 纹章" },
+  { id: 7558, name: "Captain Falcon", zh: "飞隼队长", alias: "cf falcon 猎鹰 飞隼" },
+  { id: 7595, name: "Chrom", zh: "库洛姆", alias: "库罗姆 克罗姆" },
+  { id: 7585, name: "Cloud", zh: "克劳德", alias: "云 ff7 最终幻想" },
+  { id: 7567, name: "Corrin", zh: "神威", alias: "kamui 龙女" },
+  { id: 7590, name: "Daisy", zh: "菊花公主", alias: "黛西 黛丝" },
+  { id: 7571, name: "Dark Pit", zh: "黑暗彼特", alias: "pitb 黑彼特 黑皮特 暗黑彼特" },
+  { id: 7593, name: "Dark Samus", zh: "黑暗萨姆斯", alias: "samusd 黑萨 暗黑萨姆斯" },
+  { id: 7533, name: "Diddy Kong", zh: "迪迪刚", alias: "diddy 迪迪 猴子" },
+  { id: 7532, name: "Donkey Kong", zh: "森喜刚", alias: "dk donkey 大金刚 咚奇刚 猩猩" },
+  { id: 7528, name: "Dr. Mario", zh: "马力欧医生", alias: "doc mariod 医生马里奥 马里奥医生 博士" },
+  { id: 7579, name: "Duck Hunt", zh: "打猎", alias: "dh 猎鸭 狗鸭 猎鸭犬" },
+  { id: 7546, name: "Falco", zh: "法尔科", alias: "火鸡 蓝鸟" },
+  { id: 7545, name: "Fox", zh: "火狐", alias: "狐狸 星际火狐" },
+  { id: 7537, name: "Ganondorf", zh: "加侬多夫", alias: "ganon 加农 加侬 盖侬" },
+  { id: 7557, name: "Greninja", zh: "甲贺忍蛙", alias: "gekkouga 忍蛙 青蛙" },
+  { id: 7606, name: "Hero", zh: "勇者", alias: "brave dq 勇者斗恶龙" },
+  { id: 7561, name: "Ice Climbers", zh: "翻越冰山者", alias: "ics icies popo nana 冰人 敲冰块" },
+  { id: 7564, name: "Ike", zh: "艾克", alias: "大剑" },
+  { id: 7594, name: "Incineroar", zh: "炽焰咆哮虎", alias: "gaogaen 咆哮虎 火猫 虎" },
+  { id: 7597, name: "Inkling", zh: "鱿鱼", alias: "乌贼 喷射战士 斯普拉遁" },
+  { id: 7596, name: "Isabelle", zh: "西施惠", alias: "shizue 动森" },
+  { id: 7549, name: "Jigglypuff", zh: "胖丁", alias: "puff purin" },
+  { id: 7605, name: "Joker", zh: "JOKER", alias: "jack p5 女神异闻录 小丑 雨宫莲" },
+  { id: 13009, name: "Kazuya", zh: "一八", alias: "demon 三岛一八 铁拳 卡兹亚" },
+  { id: 7598, name: "Ken", zh: "肯", alias: "街霸" },
+  { id: 7544, name: "King Dedede", zh: "帝帝帝大王", alias: "ddd dedede 企鹅 迪迪迪" },
+  { id: 7591, name: "King K. Rool", zh: "库鲁鲁王", alias: "kkr krool 鳄鱼 克鲁鲁" },
+  { id: 7542, name: "Kirby", zh: "卡比", alias: "星之卡比 粉球" },
+  { id: 7534, name: "Link", zh: "林克", alias: "旷野之息 塞尔达" },
+  { id: 7576, name: "Little Mac", zh: "小麦", alias: "mac 拳击手 小麦克" },
+  { id: 7556, name: "Lucario", zh: "路卡利欧", alias: "波导" },
+  { id: 7560, name: "Lucas", zh: "琉加", alias: "卢卡斯" },
+  { id: 7566, name: "Lucina", zh: "露琪娜", alias: "露娜" },
+  { id: 7525, name: "Luigi", zh: "路易吉", alias: "绿帽 路易" },
+  { id: 7524, name: "Mario", zh: "马力欧", alias: "马里奥 红帽" },
+  { id: 7562, name: "Marth", zh: "马尔斯", alias: "玛尔斯" },
+  { id: 7582, name: "Mega Man", zh: "洛克人", alias: "rockman 蓝人" },
+  { id: 7543, name: "Meta Knight", zh: "魅塔骑士", alias: "mk 梅塔 假面骑士" },
+  { id: 7550, name: "Mewtwo", zh: "超梦", alias: "m2" },
+  { id: 7587, name: "Mii Brawler", zh: "Mii格斗家", alias: "mii 格斗" },
+  { id: 7589, name: "Mii Gunner", zh: "Mii射手", alias: "mii 枪手 射手" },
+  { id: 7588, name: "Mii Swordfighter", zh: "Mii剑术家", alias: "mii 剑士 剑术" },
+  { id: 7610, name: "Min Min", zh: "面面", alias: "tantan 敏敏 拉面" },
+  { id: 7568, name: "Mr. Game & Watch", zh: "Mr. Game & Watch", alias: "gnw gw g&w 纸片人 平面人", query: "Game & Watch" },
+  { id: 7559, name: "Ness", zh: "奈斯", alias: "内斯 地球冒险" },
+  { id: 7573, name: "Olimar", zh: "皮克敏＆欧力马", alias: "pikmin alph 欧力马 奥利马 皮克敏" },
+  { id: 7583, name: "Pac-Man", zh: "吃豆人", alias: "pacman" },
+  { id: 7570, name: "Palutena", zh: "帕露蒂娜", alias: "女神 帕鲁蒂娜" },
+  { id: 7526, name: "Peach", zh: "桃花公主", alias: "碧琪 碧奇 桃子" },
+  { id: 7551, name: "Pichu", zh: "皮丘", alias: "小皮卡丘" },
+  { id: 7548, name: "Pikachu", zh: "皮卡丘", alias: "pika 电老鼠" },
+  { id: 7604, name: "Piranha Plant", zh: "吞食花", alias: "plant packun 食人花" },
+  { id: 7569, name: "Pit", zh: "彼特", alias: "皮特 天使" },
+  { id: 7552, name: "Pokémon Trainer", zh: "宝可梦训练家", alias: "pt ptrainer squirtle ivysaur charizard 杰尼龟 妙蛙草 喷火龙 训练师", query: "Pokemon Trainer" },
+  { id: 7615, name: "Pyra / Mythra", zh: "焰 / 光", alias: "aegis pyra mythra eflame elight element 焰 光 奶刃 异度神剑 霍姆拉 希卡利", query: "Pyra" },
+  { id: 7574, name: "R.O.B.", zh: "机器人", alias: "rob robot 萝卜" },
+  { id: 7600, name: "Richter", zh: "里希特", alias: "恶魔城 贝尔蒙特" },
+  { id: 7592, name: "Ridley", zh: "利德雷", alias: "紫龙 翼龙" },
+  { id: 7565, name: "Robin", zh: "鲁弗莱", alias: "reflet 军师" },
+  { id: 7529, name: "Rosalina & Luma", zh: "罗莎塔＆琪琪", alias: "rosetta rosalina luma 罗莎塔 罗洁塔 琪琪", query: "Rosalina" },
+  { id: 7563, name: "Roy", zh: "罗伊", alias: "火剑" },
+  { id: 7584, name: "Ryu", zh: "隆", alias: "街霸" },
+  { id: 7540, name: "Samus", zh: "萨姆斯", alias: "银河战士" },
+  { id: 7614, name: "Sephiroth", zh: "萨菲罗斯", alias: "edge seph 片翼 最终幻想 ff7" },
+  { id: 7536, name: "Sheik", zh: "希克", alias: "忍者" },
+  { id: 7578, name: "Shulk", zh: "修尔克", alias: "蒙纳多 异度神剑" },
+  { id: 7599, name: "Simon", zh: "西蒙", alias: "恶魔城 贝尔蒙特" },
+  { id: 7580, name: "Snake", zh: "斯内克", alias: "蛇叔 合金装备" },
+  { id: 7581, name: "Sonic", zh: "索尼克", alias: "刺猬 音速小子" },
+  { id: 14759, name: "Sora", zh: "索拉", alias: "trail kh 王国之心" },
+  { id: 7612, name: "Steve", zh: "史蒂夫", alias: "pickel alex zombie enderman 我的世界 mc" },
+  { id: 7608, name: "Terry", zh: "特瑞", alias: "dolly 饿狼传说 拳皇" },
+  { id: 7539, name: "Toon Link", zh: "卡通林克", alias: "tink 猫眼林克" },
+  { id: 7575, name: "Villager", zh: "村民", alias: "murabito 村人 动森" },
+  { id: 7572, name: "Wario", zh: "瓦力欧", alias: "瓦里奥" },
+  { id: 7577, name: "Wii Fit Trainer", zh: "Wii Fit教练", alias: "wft 健身教练 瑜伽", query: "Wii Fit" },
+  { id: 7547, name: "Wolf", zh: "沃尔夫", alias: "狼 灰狼" },
+  { id: 7531, name: "Yoshi", zh: "耀西", alias: "恐龙 绿恐龙" },
+  { id: 7538, name: "Young Link", zh: "年幼林克", alias: "yink 幼林 小林克" },
+  { id: 7535, name: "Zelda", zh: "塞尔达", alias: "公主" },
+  { id: 7541, name: "Zero Suit Samus", zh: "零装甲萨姆斯", alias: "zss szerosuit 零萨 零装萨姆斯" }
+];
+
+const FIGHTER_BY_ID = new Map(FIGHTERS.map(f => [f.id, f]));
+const subcatMaps = { skins: null, effects: null, sounds: null };
+const subcatPending = {};
+
+function normFighterKey(value) {
+  return String(value || "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+function ensureSubcategories(kind) {
+  if (subcatMaps[kind]) return Promise.resolve(subcatMaps[kind]);
+  if (subcatPending[kind]) return subcatPending[kind];
+  const url = kind === "skins"
+    ? "https://gamebanana.com/apiv12/Mod/Categories?_idCategoryRow=3330&_sSort=a_to_z&_bShowEmpty=false"
+    : kind === "effects"
+      ? "https://gamebanana.com/apiv12/Mod/Categories?_idCategoryRow=1177&_sSort=a_to_z&_bShowEmpty=false"
+      : "https://gamebanana.com/apiv12/Sound/Categories?_idCategoryRow=3543&_sSort=a_to_z&_bShowEmpty=false";
+
+  subcatPending[kind] = fetch(url, { cache: "no-store" })
+    .then(r => (r.ok ? r.json() : []))
+    .then(data => {
+      const map = new Map();
+      if (Array.isArray(data)) {
+        for (const item of data) {
+          if (!item || !item._idRow) continue;
+          if (kind === "skins") {
+            const f = FIGHTER_BY_ID.get(Number(item._idRow));
+            if (f) {
+              if (item._sIconUrl) f.icon = item._sIconUrl;
+              if (item._nItemCount != null) f.count = Number(item._nItemCount) || 0;
+            }
+          }
+          map.set(normFighterKey(item._sName), Number(item._idRow));
+        }
+      }
+      subcatMaps[kind] = map;
+      return map;
+    })
+    .catch(() => {
+      subcatMaps[kind] = new Map();
+      return subcatMaps[kind];
+    });
+  return subcatPending[kind];
+}
+
+async function resolveFighterCategoryId(catKey, fighter) {
+  if (!fighter) return null;
+  if (catKey === "skins") return fighter.id;
+  if (catKey !== "effects" && catKey !== "sounds") return null;
+  const map = await ensureSubcategories(catKey);
+  const direct = map.get(normFighterKey(fighter.name));
+  if (direct != null) return direct;
+  if (fighter.query) {
+    const alt = map.get(normFighterKey(fighter.query));
+    if (alt != null) return alt;
+  }
+  return null;
+}
+
 const state = {
   category: "all",
+  fighter: null,
+  fighterMenuOpen: false,
+  fighterQuery: "",
+  fighterHi: 0,
   sort: "Generic_Newest",
   search: "",
   page: 0,
@@ -1084,6 +1350,13 @@ const el = {
   grid:      document.getElementById("grid"),
   scroll:    document.getElementById("scroll"),
   search:    document.getElementById("search"),
+  fighterWrap:   document.getElementById("fighterWrap"),
+  fighterBtn:    document.getElementById("fighterBtn"),
+  fighterLabel:  document.getElementById("fighterLabel"),
+  fighterClear:  document.getElementById("fighterClear"),
+  fighterMenu:   document.getElementById("fighterMenu"),
+  fighterSearch: document.getElementById("fighterSearch"),
+  fighterList:   document.getElementById("fighterList"),
   sort:      document.getElementById("sort"),
   prev:      document.getElementById("prev"),
   next:      document.getElementById("next"),
@@ -1684,6 +1957,118 @@ function renderUmc() {
 }
 
 /* ------------------------------------------------------------------ *
+ * Fighter filter
+ * ------------------------------------------------------------------ */
+function tr(text) {
+  return window.__opensmashText ? window.__opensmashText(text) : text;
+}
+
+function isZhLocale() {
+  return /^zh\b/i.test(document.documentElement.lang || "");
+}
+
+function fighterDisplayName(fighter) {
+  return isZhLocale() ? fighter.zh : fighter.name;
+}
+
+function renderFighterButton() {
+  el.fighterLabel.textContent = state.fighter ? fighterDisplayName(state.fighter) : tr("All fighters");
+  el.fighterBtn.classList.toggle("active", !!state.fighter);
+  el.fighterClear.hidden = !state.fighter;
+}
+
+function matchingFighters() {
+  const q = state.fighterQuery.trim().toLowerCase();
+  if (!q) return FIGHTERS;
+  return FIGHTERS.filter(f =>
+    f.name.toLowerCase().includes(q)
+    || f.zh.toLowerCase().includes(q)
+    || (f.alias && f.alias.toLowerCase().includes(q)));
+}
+
+function renderFighterList() {
+  const zh = isZhLocale();
+  const list = matchingFighters();
+  const rows = [];
+  if (!state.fighterQuery.trim()) {
+    rows.push({ all: true, label: tr("All fighters"), sub: "", id: "" });
+  }
+  for (const f of list) {
+    rows.push({
+      all: false,
+      fighter: f,
+      id: String(f.id),
+      label: zh ? f.zh : f.name,
+      sub: zh ? (f.name === f.zh ? "" : f.name) : (f.zh === f.name ? "" : f.zh),
+      icon: f.icon || "",
+      count: f.count
+    });
+  }
+  if (!rows.length) {
+    el.fighterList.innerHTML = '<div class="fighter-empty">' + escapeHtml(tr("No matching fighter")) + "</div>";
+    state.fighterHi = 0;
+    return;
+  }
+  state.fighterHi = Math.max(0, Math.min(state.fighterHi, rows.length - 1));
+  el.fighterList.innerHTML = rows.map((row, idx) => {
+    const active = row.all ? !state.fighter : (state.fighter && state.fighter.id === row.fighter.id);
+    const hi = idx === state.fighterHi;
+    const ico = row.icon
+      ? '<img class="fighter-ico" src="' + escapeAttr(row.icon) + '" alt="" loading="lazy">'
+      : '<span class="fighter-ico-ph"></span>';
+    const sub = row.sub ? '<span class="fighter-sub">' + escapeHtml(row.sub) + "</span>" : "";
+    const count = row.count != null ? '<span class="fighter-count">' + escapeHtml(formatNumber(row.count)) + "</span>" : "";
+    return '<button type="button" role="option" class="fighter-item' + (active ? " active" : "") + (hi ? " hi" : "") + '"' +
+      ' data-fighter-id="' + escapeAttr(row.id) + '" aria-selected="' + (active ? "true" : "false") + '">' +
+      (row.all ? '<span class="fighter-ico-ph"></span>' : ico) +
+      '<span class="fighter-names"><span class="fighter-name">' + escapeHtml(row.label) + "</span>" + sub + "</span>" +
+      count + "</button>";
+  }).join("");
+
+  el.fighterList.querySelectorAll(".fighter-item").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.fighterId;
+      selectFighter(id ? FIGHTER_BY_ID.get(Number(id)) || null : null);
+    });
+  });
+}
+
+function openFighterMenu() {
+  state.fighterMenuOpen = true;
+  state.fighterQuery = "";
+  state.fighterHi = 0;
+  el.fighterSearch.value = "";
+  el.fighterMenu.hidden = false;
+  el.fighterBtn.setAttribute("aria-expanded", "true");
+  renderFighterList();
+  el.fighterSearch.focus();
+  ensureSubcategories("skins").then(() => {
+    if (state.fighterMenuOpen) renderFighterList();
+  });
+}
+
+function closeFighterMenu(returnFocus) {
+  if (!state.fighterMenuOpen && el.fighterMenu.hidden) return;
+  state.fighterMenuOpen = false;
+  el.fighterMenu.hidden = true;
+  el.fighterBtn.setAttribute("aria-expanded", "false");
+  if (returnFocus) el.fighterBtn.focus();
+}
+
+function selectFighter(fighter) {
+  state.fighter = fighter || null;
+  state.page = 0;
+  if (state.fighter && state.category === "all") {
+    state.category = "skins";
+    renderTabs();
+  }
+  closeFighterMenu(false);
+  renderFighterButton();
+  el.scroll.scrollTop = 0;
+  load();
+}
+
+/* ------------------------------------------------------------------ *
  * Category tabs
  * ------------------------------------------------------------------ */
 function renderTabs() {
@@ -1708,7 +2093,7 @@ function renderTabs() {
 /* ------------------------------------------------------------------ *
  * Loading
  * ------------------------------------------------------------------ */
-function buildQuery() {
+function buildQuery(fighterCatId) {
   const cat = currentCategory();
   const params = new URLSearchParams();
   params.set("_nPage", String(state.page + 1));
@@ -1723,8 +2108,14 @@ function buildQuery() {
     "_aSubCategory", "_aRootCategory", "_nViewCount", "_nLikeCount", "_bHasFiles"
   ].join(","));
 
-  if (cat.id != null) params.set("_aFilters[Generic_Category]", String(cat.id));
-  if (state.search) params.set("_aFilters[Generic_Name]", "contains," + state.search);
+  const categoryId = fighterCatId != null ? fighterCatId : cat.id;
+  if (categoryId != null) params.set("_aFilters[Generic_Category]", String(categoryId));
+
+  let nameFilter = state.search;
+  if (!nameFilter && state.fighter && fighterCatId == null) {
+    nameFilter = state.fighter.query || state.fighter.name;
+  }
+  if (nameFilter) params.set("_aFilters[Generic_Name]", "contains," + nameFilter);
 
   return "https://gamebanana.com/apiv12/" + cat.model + "/Index?" + params.toString();
 }
@@ -1737,7 +2128,13 @@ async function load() {
   render();
 
   try {
-    const response = await fetch(buildQuery(), { cache: "no-store" });
+    let fighterCatId = null;
+    if (state.fighter) {
+      fighterCatId = await resolveFighterCategoryId(state.category, state.fighter);
+      if (seq !== state.requestSeq) return;
+    }
+
+    const response = await fetch(buildQuery(fighterCatId), { cache: "no-store" });
     if (!response.ok) throw new Error("GameBanana returned HTTP " + response.status);
 
     const data = await response.json();
@@ -2398,6 +2795,53 @@ el.sort.addEventListener("change", () => {
   load();
 });
 
+el.fighterBtn.addEventListener("click", event => {
+  event.stopPropagation();
+  if (state.fighterMenuOpen) closeFighterMenu(false);
+  else openFighterMenu();
+});
+
+el.fighterClear.addEventListener("click", event => {
+  event.stopPropagation();
+  selectFighter(null);
+});
+
+el.fighterSearch.addEventListener("input", () => {
+  state.fighterQuery = el.fighterSearch.value;
+  state.fighterHi = 0;
+  renderFighterList();
+});
+
+el.fighterSearch.addEventListener("keydown", event => {
+  const items = el.fighterList.querySelectorAll(".fighter-item");
+  if (event.key === "ArrowDown" && items.length) {
+    event.preventDefault();
+    state.fighterHi = (state.fighterHi + 1) % items.length;
+    renderFighterList();
+    const cur = el.fighterList.querySelectorAll(".fighter-item")[state.fighterHi];
+    if (cur) cur.scrollIntoView({ block: "nearest" });
+  } else if (event.key === "ArrowUp" && items.length) {
+    event.preventDefault();
+    state.fighterHi = (state.fighterHi - 1 + items.length) % items.length;
+    renderFighterList();
+    const cur = el.fighterList.querySelectorAll(".fighter-item")[state.fighterHi];
+    if (cur) cur.scrollIntoView({ block: "nearest" });
+  } else if (event.key === "Enter" && items.length) {
+    event.preventDefault();
+    items[state.fighterHi].click();
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeFighterMenu(true);
+  }
+});
+
+document.addEventListener("click", event => {
+  if (state.fighterMenuOpen && !el.fighterWrap.contains(event.target)) {
+    closeFighterMenu(false);
+  }
+});
+
 el.prev.addEventListener("click", () => {
   if (state.page <= 0) return;
   state.page--;
@@ -2436,11 +2880,19 @@ window.addEventListener("keydown", event => {
   }
 
   if (event.key !== "Escape") return;
+  if (!el.fighterMenu.hidden) {
+    closeFighterMenu(true);
+    return;
+  }
   if (el.search.value) {
     el.search.value = "";
     state.search = "";
     state.page = 0;
     load();
+    return;
+  }
+  if (state.fighter) {
+    selectFighter(null);
     return;
   }
   bridge.post("escape", {});
@@ -2449,6 +2901,7 @@ window.addEventListener("keydown", event => {
 /* ------------------------------------------------------------------ *
  * Boot
  * ------------------------------------------------------------------ */
+renderFighterButton();
 renderTabs();
 load();
 
