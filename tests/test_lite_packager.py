@@ -205,6 +205,29 @@ class PortableTests(unittest.TestCase):
             update.apply(self.root, self.work, lambda _: None)
         self.assert_protected()
 
+    def test_stage_emits_progress_lines_only_when_enabled(self):
+        stderr = io.StringIO()
+        with patch.dict(os.environ, OPENSMASH_UPDATE_PROGRESS="1"), patch.object(sys, "stderr", stderr):
+            result = self.stage()
+        self.assertIn("Available", result)
+        lines = [line for line in stderr.getvalue().splitlines() if line]
+        self.assertTrue(all(line.startswith("PROGRESS ") for line in lines))
+        events = [json.loads(line[len("PROGRESS "):]) for line in lines]
+        phases = [e["phase"] for e in events]
+        percents = [e["percent"] for e in events]
+        self.assertIn("checking", phases)
+        self.assertIn("downloading", phases)
+        self.assertIn("verifying", phases)
+        self.assertEqual(phases[-1], "finalizing")
+        self.assertEqual(percents[-1], 100)
+        self.assertEqual(percents, sorted(percents))
+
+        (self.work / "pending.json").unlink(missing_ok=True)
+        quiet_err = io.StringIO()
+        with patch.dict(os.environ, OPENSMASH_UPDATE_PROGRESS=""), patch.object(sys, "stderr", quiet_err):
+            self.assertIn("Available", self.stage())
+        self.assertEqual(quiet_err.getvalue(), "")
+
     def test_private_plan_independent_copy_and_resume(self):
         home = self.root / "private"
         plan = core.Plan(core.Options(self.root, home, toolchain=False))

@@ -192,6 +192,51 @@ class BackendTests(unittest.TestCase):
         log.write_text("[gfx] renderer = auto: no Vulkan loader. Direct3D 11 draws\n[gfx] Direct3D 11 ready\n")
         self.require_dxbc()
 
+    def test_stale_play_log_predating_runtime_binaries_is_ignored(self):
+        import json
+        exe = self.root / "build/ssbu.exe"
+        glsl = self.root / "build/ssbu_glslang.dll"
+        log = self.root / "build/play.log"
+        exe.write_bytes(b"exe")
+        glsl.write_bytes(b"dll")
+        log.write_text("[gfx] renderer = auto: no shader translator for Vulkan. Direct3D 11 draws\n")
+        old_ns = 1_700_000_000_000_000_000
+        new_ns = old_ns + 10_000_000_000
+        os.utime(log, ns=(old_ns, old_ns))
+        os.utime(exe, ns=(new_ns, new_ns))
+        os.utime(glsl, ns=(new_ns, new_ns))
+        status = S.shader_status(self.root)
+        self.assertEqual(status["backend"], "vulkan")
+        saved = json.loads((self.cache / "shader_backend.json").read_text(encoding="utf-8"))
+        self.assertIsNone(saved["log"])
+        os.utime(log, ns=(new_ns, new_ns))
+        self.assertEqual(S.shader_status(self.root)["backend"], "direct3d11")
+
+    def test_poisoned_cache_from_stale_log_self_heals(self):
+        import json
+        exe = self.root / "build/ssbu.exe"
+        glsl = self.root / "build/ssbu_glslang.dll"
+        exe.write_bytes(b"exe")
+        glsl.write_bytes(b"dll")
+        old_ns = 1_700_000_000_000_000_000
+        new_ns = old_ns + 10_000_000_000
+        os.utime(exe, ns=(old_ns, old_ns))
+        os.utime(glsl, ns=(new_ns, new_ns))
+        record = dict(
+            inputs=S.backend_inputs(self.root, "auto", "auto"),
+            log=[123, old_ns],
+            result=dict(backend="direct3d11", exact=False, device={}, reason="last game fell back to Direct3D 11"),
+        )
+        path = self.cache / "shader_backend.json"
+        path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        status = S.shader_status(self.root)
+        self.assertEqual(status["backend"], "vulkan")
+        self.assertEqual(self.probe.call_count, 1)
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIsNone(saved["log"])
+        self.assertEqual(S.shader_status(self.root)["backend"], "vulkan")
+        self.assertEqual(self.probe.call_count, 1)
+
     def test_stale_revision_and_library_do_not_match(self):
         self.marker.write_text("version 10\nspirv g1001.01100600\nspirv g1002.01110000\ndxbc v1001\n")
         self.assertFalse(S.shader_status(self.root)["ready"])

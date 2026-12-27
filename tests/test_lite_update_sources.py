@@ -312,7 +312,7 @@ class MigrationTests(unittest.TestCase):
             update.migrate(self.root, b"new updater")
 
     def test_older_embedded_migrator_preserves_newer_updater(self):
-        newer = b'UPDATER_VERSION = "2.2.0"\n'
+        newer = b'UPDATER_VERSION = "2.3.0"\n'
         (self.root / "portable/update.py").write_bytes(newer)
         self.installed["files"][0] = record("portable/update.py", newer)
         update.write(self.root / update.LOCAL, self.installed)

@@ -401,6 +401,17 @@ static partial class Program
             Directory.CreateDirectory(Path.Combine(pUpdate, "portable"));
             File.WriteAllText(Path.Combine(pUpdate, "portable", "update.json"), "{}");
             Check(PortableUpdate.IsPortable(pUpdate), "portable/update.json marks portable");
+            var prog = PortableUpdate.ParseProgressLine("PROGRESS {\"phase\":\"downloading\",\"percent\":42,\"file\":\"lite-launcher.zip\",\"done\":1024,\"total\":2048}");
+            Check(prog != null && prog.Phase == "downloading" && prog.Percent == 42 && prog.File == "lite-launcher.zip" && prog.Done == 1024 && prog.Total == 2048,
+                "PortableUpdate.ParseProgressLine parses valid download event");
+            Check(PortableUpdate.ParseProgressLine("PROGRESS {\"phase\":\"checking\",\"percent\":-5}")?.Percent == 0,
+                "PortableUpdate.ParseProgressLine clamps negative percent to 0");
+            Check(PortableUpdate.ParseProgressLine("PROGRESS {\"phase\":\"finalizing\",\"percent\":150}")?.Percent == 100,
+                "PortableUpdate.ParseProgressLine clamps percent above 100 to 100");
+            Check(PortableUpdate.ParseProgressLine("ordinary stderr message") == null,
+                "PortableUpdate.ParseProgressLine ignores plain stderr lines");
+            Check(PortableUpdate.ParseProgressLine("PROGRESS {not-json") == null,
+                "PortableUpdate.ParseProgressLine returns null on invalid JSON");
             // ---- the official lobby: a DNS name, the release's or the variable's when there is one
             string was = Environment.GetEnvironmentVariable("SSBU_OFFICIAL_LOBBY");
             Environment.SetEnvironmentVariable("SSBU_OFFICIAL_LOBBY", null);

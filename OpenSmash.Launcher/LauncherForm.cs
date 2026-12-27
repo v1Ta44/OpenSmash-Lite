@@ -131,6 +131,8 @@ namespace OpenSmash.Launcher
         string _updateRefName = "main";   // what the check compared with: the latest release's tag, or main
         bool _updateCheckUnavailable;     // the last check could not ask GitHub (no network, its hourly limit): nothing known
         int _updateBehind;
+        float _updateProgress = -1f;      // 0..1 when known, -1 for indeterminate marquee
+        string _updateProgressStep = "";
 
         // While any of these run, Play is greyed out so two jobs cannot overlap.
         bool Busy => _libraryWorking || _modsBusy || _setupModding || _compilerBusy || _pluginBuildUi || _loadOn || _startingPlay || _newModsBusy
@@ -885,6 +887,70 @@ namespace OpenSmash.Launcher
         internal static string ResolveForeignCommit(string commit) =>
             ForeignCommits.TryGetValue(commit, out string? shared) ? shared : commit;
 
+        bool IsOnUpdateSettingsTab() =>
+            _view == "settings" && _settingsTabs.Length > 0
+            && string.Equals(_settingsTabs[Math.Clamp(_settingsTab, 0, _settingsTabs.Length - 1)].Name, "Update", StringComparison.OrdinalIgnoreCase);
+
+        void OpenUpdateTab()
+        {
+            for (int i = 0; i < _settingsTabs.Length; i++)
+            {
+                if (!string.Equals(_settingsTabs[i].Name, "Update", StringComparison.OrdinalIgnoreCase)) continue;
+                _view = "settings";
+                _settingsTab = i;
+                _settingsScroll = 0;
+                Invalidate();
+                return;
+            }
+        }
+
+        void SetUpdateProgress(string step, float progress)
+        {
+            if (IsDisposed || Disposing) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(() => SetUpdateProgress(step, progress)); }
+                catch (ObjectDisposedException) { }
+                catch (InvalidOperationException) { }
+                return;
+            }
+            _updateProgressStep = step ?? "";
+            _updateProgress = progress < 0 ? -1f : Math.Clamp(progress, 0f, 1f);
+            if (_loadOn)
+            {
+                if (!string.IsNullOrEmpty(step)) _loadLabel = step.ToUpperInvariant();
+                _loadProgress = _updateProgress;
+            }
+            Invalidate();
+        }
+
+        void ClearUpdateProgress()
+        {
+            if (IsDisposed || Disposing) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(ClearUpdateProgress); }
+                catch (ObjectDisposedException) { }
+                catch (InvalidOperationException) { }
+                return;
+            }
+            _updateProgress = -1f;
+            _updateProgressStep = "";
+        }
+
+        static string FormatPortableUpdateStep(OpenSmash.Core.PortableUpdate.Progress p) => p.Phase switch
+        {
+            "preparing" => UiLocale.Text("Preparing updater…"),
+            "checking" => UiLocale.Text("Checking update sources…"),
+            "verifying_manifest" => UiLocale.Text("Verifying release signature…"),
+            "downloading" => p.Total > 0
+                ? UiLocale.Format("Downloading {0} — {1:N1} / {2:N1} MB", p.File, p.Done / 1048576.0, p.Total / 1048576.0)
+                : UiLocale.Format("Downloading {0}…", p.File),
+            "verifying" => UiLocale.Format("Verifying {0}…", p.File),
+            "finalizing" => UiLocale.Text("Finalizing update…"),
+            _ => UiLocale.Text("UPDATING OPENSMASH LITE")
+        };
+
         async Task CheckForUpdatesAsync(bool atBoot, bool allowDuringUpdate = false)
         {
             if (_updateChecking || (_updateApplying && !allowDuringUpdate)) return;
@@ -895,6 +961,8 @@ namespace OpenSmash.Launcher
             _updateDetail = "";
             _updateHead = "";
             _updateBehind = 0;
+            _updateProgress = -1f;
+            _updateProgressStep = UiLocale.Text("Checking update sources…");
             Invalidate();
             try
             {
@@ -1004,6 +1072,7 @@ namespace OpenSmash.Launcher
             finally
             {
                 _updateChecking = false;
+                if (!_updateApplying) ClearUpdateProgress();
                 if (atBoot && _updateState == "available" && OpenSmash.Core.Updater.ResumeUpdate(s_afterSelfUpdate, ReleaseMode, UpdatePromptEnabled())) _updatePromptPending = true;
                 Invalidate();
             }
@@ -1274,6 +1343,11 @@ namespace OpenSmash.Launcher
                     if (IsDisposed || Disposing) return;
                     _loadLabel = detail.ToUpperInvariant();
                     if (progress >= _loadProgress) _loadProgress = progress;
+                    if (_updateApplying)
+                    {
+                        _updateProgressStep = detail;
+                        if (progress >= 0) _updateProgress = Math.Max(_updateProgress, progress);
+                    }
                     Invalidate();
                 }));
             }
@@ -1300,23 +1374,36 @@ namespace OpenSmash.Launcher
             bool fromPrompt = _updatePrompt;
             if (fromPrompt && _updateDontShow) SaveUpdatePromptPreference(false);
             _updatePrompt = false;
+            if (fromPrompt) OpenUpdateTab();
             if (Portable)
             {
                 _updateApplying = true;
+                _updateState = "updating";
+                _updateMessage = UiLocale.Text("Downloading and verifying update…");
+                _updateDetail = "";
                 SetLoad("UPDATING OPENSMASH LITE", -1);
+                SetUpdateProgress(UiLocale.Text("Preparing updater…"), 0.01f);
+                Invalidate();
                 try
                 {
-                    _updateMessage = await OpenSmash.Core.PortableUpdate.RunAsync(_repo, true);
+                    _updateMessage = await OpenSmash.Core.PortableUpdate.RunAsync(_repo, true,
+                        p => SetUpdateProgress(FormatPortableUpdateStep(p), p.Percent / 100f));
                     if (File.Exists(Path.Combine(_repo, "portable", "updates", "pending.json")))
                     {
+                        SetUpdateProgress(UiLocale.Text("Finalizing update…"), 1f);
                         _updateApplying = false;
                         if (Environment.GetEnvironmentVariable("OPENSMASH_PORTABLE") != "1")
                             UiLocale.Message("Update downloaded. Close every OpenSmash window, then run OpenSmash.exe in this folder to finish installing. OpenSmash.Launcher.exe cannot apply the update.", "OpenSmash Lite");
                         Close();
                     }
+                    else if (_updateMessage == "Up to date")
+                    {
+                        _updateState = "uptodate";
+                        _updateBehind = 0;
+                    }
                 }
                 catch (Exception ex) { _updateState = "error"; _updateMessage = ShortError(ex.Message); }
-                finally { _updateApplying = false; ClearLoad(); Invalidate(); }
+                finally { _updateApplying = false; ClearUpdateProgress(); ClearLoad(); Invalidate(); }
                 return;
             }
             if (OpenSmash.Core.Updater.DevCopy(_repo))
@@ -1330,6 +1417,7 @@ namespace OpenSmash.Launcher
             _updateMessage = "Updating OpenSmash\u2026";
             _updateDetail = "";
             SetLoad("UPDATING OPENSMASH", -1);
+            SetUpdateProgress(UiLocale.Text("Downloading update…"), -1f);
             Invalidate();
             string why = "";
             Exception? whyEx = null;   // (v0.5.5: the report's error, its type and HRESULT - a file in use, access denied)
@@ -1359,7 +1447,7 @@ namespace OpenSmash.Launcher
                 string installer = File.ReadAllText(script);
                 if (!InstallerTakesUpdateOnly(installer)) await RefreshOldInstallerAsync(script);
                 else await RefreshInstallerWithoutShortUnpackAsync(script, installer);
-                var result = await Task.Run(() => RunPowerShellUpdate(script));
+                var result = await Task.Run(() => RunPowerShellUpdate(script, onLine: NoteGameBuildLine));
                 output = result.Output;
                 launcherSwapped = output.Contains("The launcher was updated too");   // (the installer put the latest release's OpenSmash.exe here)
                 if (result.Code != 0) throw new InvalidOperationException(UiLocale.Text("The updater stopped (exit ") + result.Code + ").");
@@ -1368,6 +1456,7 @@ namespace OpenSmash.Launcher
             catch (Exception ex) { why = ex.Message; whyEx = ex; }
             finally
             {
+                ClearUpdateProgress();
                 ClearLoad();
                 Invalidate();
             }
@@ -1441,12 +1530,14 @@ namespace OpenSmash.Launcher
                 finally
                 {
                     _updateApplying = false;
+                    ClearUpdateProgress();
                     ClearLoad();
                     Invalidate();
                 }
             }
 
             _updateApplying = false;
+            ClearUpdateProgress();
             if (why.Length > 0)
             {
                 if (output.Contains("changes of its own")) why = "This copy has local changes, so it cannot be updated automatically. Update it with git, or use a clean download.";

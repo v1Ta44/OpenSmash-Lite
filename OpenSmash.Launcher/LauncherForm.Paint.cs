@@ -551,7 +551,7 @@ namespace OpenSmash.Launcher
             }
 
             PaintHeader(g, W, H);
-            if (_loadOn && _view != "mods") PaintLoad(g, W, H);
+            if (_loadOn && _view != "mods" && !((_updateApplying || _updateChecking) && IsOnUpdateSettingsTab())) PaintLoad(g, W, H);
             PaintStatus(g, W, H);
             if (_view == "mods" && _showSetupPrompt) PaintSetupPrompt(g, W, H);
             if (_shaderPrompt) PaintShaderPrompt(g, W, H);
@@ -813,38 +813,17 @@ namespace OpenSmash.Launcher
                 labelY = barY - 24 * s;
             }
             string label = string.IsNullOrEmpty(_loadLabel) ? "STARTING THE GAME" : _loadLabel;
-            Theme.Label(g, label, FM(12 * s), A(Theme.Muted), x, labelY, 18 * s, 12 * s * 0.08f);
-
-            float cut = 5 * s;
-            using (var track = Theme.Para(x, barY, w, barH, cut))
-            using (var b = new SolidBrush(A(White(16))))
-                g.FillPath(b, track);
-
-            float p0, p1;
-            if (_loadProgress < 0)
+            if (_loadProgress >= 0)
             {
-                float span = 0.28f;
-                float t = (float)(Now % 1.3 / 1.3);
-                p0 = t * (1 + span) - span;
-                p1 = p0 + span;
+                Theme.DrawText(g, label, FM(12 * s), A(Theme.Muted), x, labelY, w - 64 * s, 18 * s, StringAlignment.Near, StringAlignment.Center);
+                Theme.DrawText(g, $"{(int)Math.Round(Clamp01(_loadProgress) * 100)}%", FM(12 * s, true), A(Theme.Text), x + w - 60 * s, labelY, 60 * s, 18 * s, StringAlignment.Far, StringAlignment.Center, localize: false);
             }
             else
             {
-                p0 = 0;
-                p1 = Math.Clamp(_loadProgress, 0.02f, 1f);
+                Theme.Label(g, label, FM(12 * s), A(Theme.Muted), x, labelY, 18 * s, 12 * s * 0.08f);
             }
-            float x0 = x + Math.Max(0, p0) * w;
-            float x1 = x + Math.Min(1, p1) * w;
-            if (x1 - x0 > 1)
-            {
-                var st = g.Save();
-                using (var clip = Theme.Para(x, barY, w, barH, cut))
-                    g.SetClip(clip);
-                using (var fill = Theme.Para(x0, barY, Math.Max(barH, x1 - x0), barH, cut))
-                using (var b = new SolidBrush(A(Theme.Accent)))
-                    g.FillPath(b, fill);
-                g.Restore(st);
-            }
+
+            DrawProgressBar(g, x, barY, w, barH, _loadProgress, Theme.Accent);
         }
 
         // ---------------------------------------------------------------------------
@@ -1691,6 +1670,43 @@ namespace OpenSmash.Launcher
                 g.FillPath(b, p);
         }
 
+        // .bar with optional indeterminate marquee (progress < 0)
+        void DrawProgressBar(Graphics g, float x, float y, float w, float h, float progress, Color fill)
+        {
+            float cut = h * 0.5f;
+            using (var track = Theme.Para(x, y, w, h, cut))
+            using (var b = new SolidBrush(A(White(26))))
+                g.FillPath(b, track);
+
+            float p0, p1;
+            if (progress < 0)
+            {
+                float span = 0.28f;
+                float t = (float)(Now % 1.3 / 1.3);
+                p0 = t * (1 + span) - span;
+                p1 = p0 + span;
+            }
+            else if (progress <= 0)
+            {
+                return;
+            }
+            else
+            {
+                p0 = 0;
+                p1 = Math.Clamp(progress, 0.02f, 1f);
+            }
+            float x0 = x + Math.Max(0, p0) * w;
+            float x1 = x + Math.Min(1, p1) * w;
+            if (x1 - x0 <= 1) return;
+            var st = g.Save();
+            using (var clip = Theme.Para(x, y, w, h, cut))
+                g.SetClip(clip);
+            using (var bar = Theme.Para(x0, y, Math.Max(h, x1 - x0), h, cut))
+            using (var b = new SolidBrush(A(fill)))
+                g.FillPath(b, bar);
+            g.Restore(st);
+        }
+
         // ---------------------------------------------------------------------------
         // Settings
         void ScrollSettings(float to)
@@ -2158,6 +2174,21 @@ namespace OpenSmash.Launcher
                 Theme.Label(g, versions, vf, A(Theme.Dim), x + pad, listTop + ch - 88 * s, 16 * s, 12 * s * 0.08f);
             }
             float bh = 44 * s, by = listTop + ch - bh - 28 * s;
+            bool showProgress = _updateApplying || _updateState == "updating" || _updateChecking;
+            if (showProgress)
+            {
+                float barX = x + pad, barW = cwIn - pad * 2, barH = 8 * s;
+                float progBottom = Portable ? by - 26 * s : listTop + ch - 126 * s;
+                float barY = Math.Max(ty + 62 * s, progBottom - barH);
+                float labelY = barY - 24 * s;
+                string step = !string.IsNullOrEmpty(_updateProgressStep)
+                    ? _updateProgressStep
+                    : _updateChecking ? UiLocale.Text("Checking update sources…") : UiLocale.Text("PROGRESS");
+                Theme.DrawText(g, step, FM(12 * s), A(Theme.Muted), barX, labelY, barW - 64 * s, 18 * s, StringAlignment.Near, StringAlignment.Center, localize: false);
+                if (_updateProgress >= 0)
+                    Theme.DrawText(g, $"{(int)Math.Round(Clamp01(_updateProgress) * 100)}%", FM(12 * s, true), A(Theme.Text), barX + barW - 60 * s, labelY, 60 * s, 18 * s, StringAlignment.Far, StringAlignment.Center, localize: false);
+                DrawProgressBar(g, barX, barY, barW, barH, _updateProgress, Theme.Accent);
+            }
             float wBuild = 220 * s, wApply = 150 * s, wCheck = 210 * s, gap = 12 * s;
             bool showApply = _updateState == "available" || _updateApplying;
             float xApply = x + cwIn - pad - wApply;

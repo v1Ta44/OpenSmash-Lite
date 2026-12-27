@@ -32,7 +32,22 @@ PLUGINS = {"nro_hook", "param_hook", "arcropolis", "one_slot_eff", "smashline",
 GROUPS = ("runtime", "launcher", "presets", "bootstrap")
 LIMIT = 192 << 20
 CHANNELS = ("stable", "testing")
-UPDATER_VERSION = "2.1.1"
+UPDATER_VERSION = "2.2.0"
+_PROGRESS_CB = None
+
+
+def _emit_progress(phase, percent, file="", done=0, total=0):
+    if os.getenv("OPENSMASH_UPDATE_PROGRESS") != "1":
+        return
+    payload = {
+        "phase": phase,
+        "percent": int(max(0, min(100, percent))),
+        "file": file,
+        "done": int(done),
+        "total": int(total),
+    }
+    sys.stderr.write("PROGRESS " + json.dumps(payload, separators=(",", ":")) + "\n")
+    sys.stderr.flush()
 DEFAULT_REPO = "v1Ta44/OpenSmash-Lite"
 GITEE_REPO = "vitas233/OpenSmash-Lite"
 SIGNATURE = MANIFEST + ".sig"
@@ -215,10 +230,31 @@ def download(url, limit):
             return super().redirect_request(request, fp, code, message, headers, target)
     req = urllib.request.Request(url, headers={"User-Agent": "OpenSmash-Lite"})
     with urllib.request.build_opener(Redirects()).open(req, timeout=45) as reply:
-        data = reply.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError("Oversize download")
-    return data
+        raw_len = reply.headers.get("Content-Length") if getattr(reply, "headers", None) is not None else None
+        try:
+            total = int(raw_len) if raw_len else 0
+        except (TypeError, ValueError):
+            total = 0
+        if total < 0:
+            total = 0
+        buf = bytearray()
+        cb = _PROGRESS_CB
+        last_emit = 0.0
+        while True:
+            chunk = reply.read(65536)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > limit:
+                raise ValueError("Oversize download")
+            if cb is not None:
+                now = time.monotonic()
+                if now - last_emit >= 0.08:
+                    cb(len(buf), total)
+                    last_emit = now
+        if cb is not None:
+            cb(len(buf), total)
+    return bytes(buf)
 
 
 def _latest_from_atom(repo, channel, required=False):
@@ -373,6 +409,8 @@ def stage(root, work, check):
     if (work / "pending.json").exists():
         return "Pending update"
     installed = read(path_at(root, LOCAL))
+    if not check:
+        _emit_progress("checking", 2)
     m, get = latest(root)
     if not m:
         return "No Lite release. Configure portable/update.json or OPENSMASH_RELEASE_DIR."
@@ -384,21 +422,46 @@ def stage(root, work, check):
     if not changed:
         return "Up to date"
     if not check:
+        global _PROGRESS_CB
         if read(path_at(root, "portable/update.json")).get("require_signature", False):
+            _emit_progress("verifying_manifest", 5)
             raw, signature = get(MANIFEST), get(SIGNATURE)
             if signed_manifest(raw, signature, True) != m:
                 raise ValueError("Release changed while staging")
             (work / "verified-manifest.json").write_bytes(raw)
             (work / "verified-manifest.sig").write_bytes(signature)
         m["assets"] = changed
+        total_bytes = sum(a["bytes"] for a in changed.values())
+        total_assets = len(changed)
+        downloaded_bytes = 0
+        verified_assets = 0
+
+        def pct(cur_done):
+            dl_frac = min(1.0, (downloaded_bytes + cur_done) / max(total_bytes, 1))
+            ver_frac = verified_assets / max(total_assets, 1)
+            return min(97, 5 + int(dl_frac * 80 + ver_frac * 12))
+
         for asset in changed.values():
-            raw = get(asset["file"])
+            asset_file, asset_bytes = asset["file"], asset["bytes"]
+            _emit_progress("downloading", pct(0), asset_file, 0, asset_bytes)
+            _PROGRESS_CB = lambda done, _total, af=asset_file, ab=asset_bytes: _emit_progress(
+                "downloading", pct(min(done, ab)), af, min(done, ab), ab
+            )
+            try:
+                raw = get(asset_file)
+            finally:
+                _PROGRESS_CB = None
+            downloaded_bytes += asset_bytes
+            _emit_progress("verifying", pct(0), asset_file, asset_bytes, asset_bytes)
             for _ in unpack(asset, raw):
                 pass
-            path = path_at(work, asset["file"])
+            path = path_at(work, asset_file)
             path.unlink(missing_ok=True)
             path.write_bytes(raw)
+            verified_assets += 1
+            _emit_progress("verifying", pct(0), asset_file, asset_bytes, asset_bytes)
         write(work / "pending.json", m)
+        _emit_progress("finalizing", 100)
     return "Available " + m["version"] + " (" + ", ".join(changed) + ")"
 
 

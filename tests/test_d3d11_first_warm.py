@@ -48,6 +48,18 @@ class FirstWarmTests(unittest.TestCase):
     def test_the_previous_log_when_there_is_no_current_one(self):
         self.assertTrue(self.why("renderer = auto\n", prev="[gfx] Direct3D 11 ready\n"))
 
+    def test_stale_log_older_than_runtime_binary_is_ignored(self):
+        old_ns = 1_700_000_000_000_000_000
+        new_ns = old_ns + 10_000_000_000
+        for binary in ("build/ssbu.exe", "build/ssbu_glslang.dll"):
+            with tempfile.TemporaryDirectory() as d:
+                write(d, "config/display.ini", "renderer = auto\n")
+                write(d, "build/play.log", "[gfx] Direct3D 11 ready\n")
+                write(d, binary, "bin")
+                os.utime(os.path.join(d, "build/play.log"), ns=(old_ns, old_ns))
+                os.utime(os.path.join(d, binary), ns=(new_ns, new_ns))
+                self.assertEqual(S.d3d11_first_warm(d), "")
+
     def test_vulkan_never(self):
         self.assertEqual(self.why("renderer = auto\n", log="[gfx] renderer = auto: the Vulkan back end draws\n"), "")
         self.assertEqual(self.why("renderer = vulkan\n"), "")

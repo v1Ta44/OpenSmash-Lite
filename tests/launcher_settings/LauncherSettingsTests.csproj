@@ -19,6 +19,7 @@
     <Compile Include="GameFolderTests.cs" />
     <Compile Include="LibraryTests.cs" />
     <Compile Include="CompilerTests.cs" />
+    <Compile Include="UpdateProgressTests.cs" />
     <Compile Include="DlcTests.cs" />
   </ItemGroup>
 </Project>

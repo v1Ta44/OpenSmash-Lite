@@ -114,11 +114,13 @@ namespace OpenSmash.Launcher
         {
             if (_release == null || !Updater.LauncherOutdated(_release)) return false;
             SetLoad("UPDATING THE LAUNCHER", -1);
+            SetUpdateProgress(UiLocale.Text("Downloading launcher…"), 0f);
             try
             {
                 if (Portable) throw new InvalidOperationException("Use the portable updater.");
                 string atRoot = Path.Combine(_repo, "OpenSmash.exe");
-                await Updater.ReplaceLauncherAsync(_release, default, null, atRoot);
+                var progress = new Progress<double>(p => SetUpdateProgress(UiLocale.Text("Downloading launcher…"), (float)Math.Clamp(p, 0, 1)));
+                await Updater.ReplaceLauncherAsync(_release, default, progress, atRoot);
                 Updater.Log(_repo, "launcher replaced by " + _release.Version);
                 Updater.StartUpdated("--updated");
                 return true;

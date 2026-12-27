@@ -55,6 +55,7 @@ static partial class Tests
             }
             LibraryChecks(Path.Combine(root, "library"));
             CompilerChecks(Path.Combine(root, "compiler"));
+            UpdateProgressChecks(Path.Combine(root, "update-progress"));
             if (args.SequenceEqual(new[] { "--library" })) return 0;
             Lobby();
             SetupReportChecks(Path.Combine(root, "setup reports"));   // (v0.5.5: SetupReportTests.cs)

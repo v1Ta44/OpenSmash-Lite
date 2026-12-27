@@ -888,6 +888,12 @@ def stamp(path):
         return None
 
 
+def _runtime_mtime_ns(root):
+    loader = os.environ.get("SSBU_VULKAN_LOADER") or "vulkan-1.dll"
+    stamps = (stamp(root / "build/ssbu.exe"), stamp(root / "build/ssbu_glslang.dll"), stamp(root / "build" / loader))
+    return max((s[1] for s in stamps if s), default=0)
+
+
 def backend_inputs(root, renderer, gpu):
     cache = root / "dump/shadercache"
     loader = os.environ.get("SSBU_VULKAN_LOADER") or "vulkan-1.dll"
@@ -938,8 +944,12 @@ def probe_backend(root, renderer):
 
 def runtime_choice(root, requested):
     """Only a confirmed fallback counts. A plain D3D11 ready line can be an earlier explicit choice."""
+    min_mtime = _runtime_mtime_ns(root)
     for name in ("play.log", "play.prev.log"):
         path = root / "build" / name
+        log_stamp = stamp(path)
+        if not log_stamp or log_stamp[1] < min_mtime:
+            continue
         try:
             with path.open("rb") as f:
                 log = f.read(PLAY_LOG_HEAD).decode("utf-8", errors="replace")
@@ -950,7 +960,7 @@ def runtime_choice(root, requested):
         result = parse_backend(log, requested)
         if not result and re.search(r"\[gfx\] renderer = " + requested + r": .*Direct3D 11 draws", log):
             result = dict(backend="direct3d11", exact=False, device={}, reason="last game fell back to Direct3D 11")
-        return stamp(path), result
+        return log_stamp, result
     return None, None
 
 
@@ -975,7 +985,15 @@ def shader_backend(root):
             saved = {}
     except (ValueError, OSError):
         saved = {}
-    same = saved.get("inputs") == inputs and any(inputs["drivers"].values())
+    min_mtime = _runtime_mtime_ns(root)
+    saved_log = saved.get("log")
+    stale_saved_fallback = (
+        isinstance(saved_log, list) and len(saved_log) == 2
+        and isinstance(saved_log[1], int) and saved_log[1] < min_mtime
+        and isinstance(saved.get("result"), dict)
+        and saved["result"].get("backend") == "direct3d11"
+    )
+    same = saved.get("inputs") == inputs and any(inputs["drivers"].values()) and not stale_saved_fallback
     log, observed = runtime_choice(root, renderer)
     result = saved.get("result") if same else None
     if not (isinstance(result, dict) and result.get("backend") in ("direct3d11", "vulkan")
@@ -1012,10 +1030,16 @@ def shader_status(root):
 def drew_with_d3d11(root=None):
     """True when the last game (build\\play.log, else play.prev.log) drew with Direct3D 11: "[gfx] Direct3D 11 ready" in
     its start - an auto or vulkan setting that fell back (no Vulkan driver, Vulkan refused), as well as direct3d11."""
-    build = os.path.join(root or ROOT, "build")
+    base = Path(root or ROOT)
+    min_mtime = _runtime_mtime_ns(base)
+    build = base / "build"
     for name in ("play.log", "play.prev.log"):
+        path = build / name
+        log_stamp = stamp(path)
+        if not log_stamp or log_stamp[1] < min_mtime:
+            continue
         try:
-            with open(os.path.join(build, name), "rb") as f:
+            with path.open("rb") as f:
                 head = f.read(PLAY_LOG_HEAD)
         except OSError:
             continue
