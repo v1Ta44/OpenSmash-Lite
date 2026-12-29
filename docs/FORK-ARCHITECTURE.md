@@ -5,7 +5,7 @@
 新增 `tools/packager/` 模块（`split`、`portable`、`release`、`audit`、`smoke`），将 OpenSmash-Lite 的 Windows 零个人资料便携测试包制作与不含游戏版权数据的轻量增量更新发布物导出分离。参考自 `D:\OpenSmash-Packager`，但完全独立在 Lite 仓库内维护。
 
 - **隔离的 `--game-dll` 分离构建（`tools/packager/split.py`）**：复用已有生成的 C 源码（`build/main`、`subsdk0`、`sdk` 与 `build/nro/lua2cpp_*`），在 `build/lite-split/` 下产出固定大文件 `build/ssbu_game.dll` 与小体积可变运行时 `build/ssbu.exe`，不覆盖开发用单文件 `build/ssbu.exe` 与插件加载清单。
-- **零个人资料便携测试包（`tools/packager/core.py`、`portable_support.py`、`plugins.py`）**：打包完整游戏数据、字体、Python、WebView2、VC++ 运行库、Yuzu `enet.dll`/`libzstd.dll`（保留 Native Arena 能力，不要求也不打包已移除的 Discord SDK）、以及 7 个预置 Skyline 插件 DLL 与 `TrainingModpack` 基础设施（默认关闭）。`online_server.txt` 默认设为 `off`，RomFS 配置转为包内相对路径，`build/plugins/*.dll.portable` 记录内容哈希 stamp 以摆脱本机构建路径依赖；`tools/skyline.py` 在便携分离构建下仅放行 `build/training-targets.json` 中经验证的 Training 目标，未覆盖目标仍受 M2-A 零重链接保护拦截。保留独立复制、断点恢复、SHA-256 清单（`portable-manifest.json`）与隐私审计。
+- **零个人资料便携测试包（`tools/packager/core.py`、`portable_support.py`、`plugins.py`）**：打包完整游戏数据、字体、Python、WebView2、VC++ 运行库、Yuzu `enet.dll`/`libzstd.dll`（保留 Native Arena 能力，不要求也不打包已移除的 Discord SDK）、以及 7 个预置 Skyline 插件 DLL 与 `TrainingModpack` 基础设施（默认关闭）。`online_server.txt` 默认设为 `off`，RomFS 配置转为包内相对路径，`build/plugins/*.dll.portable` 记录内容哈希 stamp 以摆脱本机构建路径依赖；`tools/skyline.py` 在便携分离构建中区分运行时函数 Hook 与需要构建支持的目标。Training 继续使用 `build/training-targets.json` 及内置目标清单。保留独立复制、断点恢复、SHA-256 清单（`portable-manifest.json`）与隐私审计。
 - **轻量发布清单（`opensmash-lite-release.json` schema 2，`tools/packager/release.py`）**：导出至 `dist/releases/<version>/`，随附 `SHA256SUMS` 与最多四类独立资产 ZIP：`runtime`（小体积 `ssbu.exe`、`SDL3.dll`、`ssbu_glslang.dll`、`build/yuzu/*.dll`、`isa.txt`、`commit.txt`）、`launcher`（`OpenSmash.Launcher.exe`、受控脚本、本地化 JSON、图标与 `portable/support.py`）、`presets`（`lite_presets.py`、`std_plugins.py` 与 `portable/presets.json`）以及显式 `--bootstrap` 时单独导出的 `bootstrap`（便携外壳 `OpenSmash.exe`）。导出与 `audit` 命令复用 `.github/scripts/check_no_game_data.py`、密钥/游戏魔数/主机路径检查及链接输入白名单，严禁包含 `ssbu_game.dll`、`dump/`、NRO、插件 DLL 或个人数据。
 - **插件再分发边界**：鉴于标准插件与 Training 插件存在许可或游戏匹配字节边界，公开 Release ZIP 一律不包含任何 NRO 或插件 DLL；`presets` 资产仅通过 `portable/presets.json` 记录受管插件的 SHA-256 与翻译输入指纹。测试机如需同步预置插件 DLL，可将本地合法构建的匹配文件放入 `portable/plugin-cache/<sha256>.dll`，更新器校验指纹、SHA-256 与 `ssbu_plugin_module` 标识后才执行替换，缺缓存则保留原 DLL。
 - **便携引导与事务更新（`tools/packager/native/PortableLauncher.cs`、`tools/packager/portable_update.py`、`OpenSmash.Core/PortableUpdate.cs`）**：便携模式不再硬编码 `OPENSMASH_UPDATE=off`；运行中的 WinForms `OpenSmash.Launcher.exe` 仅负责 `check` 或 `stage`（绝不覆写根目录 `OpenSmash.exe` 外壳），实际文件替换由外壳进程在启动器退出后及启动时调用 `portable/update.py apply` 完成。支持仅下载哈希有变化的资产组、以 `running-<pid>.exe` 重命名替换运行中外壳并清理已解锁旧副本、`build/ssbu.exe --game-library` ABI 兼容探针、失败整批回滚（`.old` + `rollback.json`）及断电恢复。更新仅允许触及 `portable-manifest.json` 中登记的不可变受管文件，严格保护 `save/`、`config/`、`online_server.txt`、`portable/settings/`、`portable/webview-profile/`、自装 `mods/` 与 `dump/shadercache/`；完成后同步更新 `portable-manifest.json` 与时间戳，确保 `Verify Files.bat` / `portable/support.py verify` 通过。
@@ -35,7 +35,9 @@ M2-A 将 Mod 工作流分成三条路径。
 
 - L1 资产 Mod 由 `tools/mods.py apply` 生成 overlay 和层映射，只更新资源清单和 ParamConfig 数据，不调用 Skyline C 生成、`build_game.py` 或游戏进程。
 - Windows 代码 Mod 由 `tools/skyline.py prepare` 生成独立 DLL。缓存键包含插件 SHA-256、SSBU 主程序 build ID、模块地址、生成器和 ABI 输入、绑定代码、编译参数及编译器身份。切换或移除已缓存插件只更新 `plugins.txt` 和 `plugin_dlls.txt`。
-- 观察到的 hook、inline hook 或 patch 若没有当前构建覆盖，默认抛出中英文诊断并拒绝主程序重生成。只有 `--allow-relink` 或 `OPENSMASH_ALLOW_MOD_RELINK=1` 才能继续。
+- Windows 便携包同时具有 `portable-manifest.json`、`build/ssbu.exe` 和 `build/ssbu_game.dll` 时，`dump/skyline/hooks.txt` 中两列的普通函数 Hook 可以由运行时处理。仅对缺少生成表和裁剪标记的已知模块生效。检查要求地址按 4 字节对齐，位于现有模块镜像的代码段内。主模块边界取自 13.0.5 的 `RtModule.text_size`，升级游戏基线时须同步核对。NRO 使用自身头部的代码段大小。
+- `rt_hook_function` 在加载时判断实际函数入口，通过分发表、已有槽位或入口跳转安装 Hook。已内联到调用方的副本不保证经过入口。插件停用后保留历史记录，重新启动或应用 Mod 无需清空清单。
+- 显式要求的构建目标、内联 Hook、代码补丁以及源码构建继续检查覆盖情况。缺失时默认拒绝主程序重建。仅开发构建需要时使用 `--allow-relink` 或 `OPENSMASH_ALLOW_MOD_RELINK=1`。
 
 `tools/skyline_seed/` 保持原样，没有添加未经全局验证的训练场地址。
 

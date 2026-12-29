@@ -372,7 +372,7 @@ class PortableTests(unittest.TestCase):
         (tree / "dump/skyline/hooks.txt").write_text("\n".join(hook_lines) + "\n", encoding="utf-8")
         self.assertEqual(skyline.missing_targets(str(tree), include_seed=True), [])
 
-        # Unknown runtime hooks must still be blocked.
+        # An invalid offset and an incomplete installation still require a guard.
         with open(tree / "dump/skyline/hooks.txt", "a", encoding="utf-8") as f:
             f.write("main deadbeef\n")
         self.assertEqual(skyline.missing_targets(str(tree), include_seed=True), ["hook main+0xdeadbeef"])

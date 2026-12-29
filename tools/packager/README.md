@@ -40,7 +40,7 @@ python -m tools.packager audit dist/releases/2.0.0
 | presets | lite_presets.py、std_plugins.py 和 portable/presets.json 中的版本与可选本地插件散列 |
 | bootstrap | 仅显式传入 `--bootstrap` 时单独打包 OpenSmash.exe |
 
-**插件边界**。标准插件存在许可不明确或禁止再上传的情况。Training 使用针对游戏的匹配字节。二进制扫描无法证明每个 DLL 都可公开再分发。公开 ZIP 一律拒绝 NRO、插件 DLL、游戏库和 dump。需要同步已在本地合法生成的 DLL 时，在 release 命令加 `--plugin-digest training_modpack`，可重复。生成器只读取 build/lite-split/preset/build 的 DLL 散列和翻译输入指纹。测试机在升级前可将自己具备使用权的匹配文件放到 `portable/plugin-cache/<小写 SHA256>.dll`。只有指纹、散列和模块检查匹配才替换现有受管 DLL，缺缓存保留原 DLL。新 NRO 或需要新游戏挂钩的变更请制作新的私有基线。不会自动重链接游戏或修改自装 Mod。
+**插件边界**。标准插件存在许可不明确或禁止再上传的情况。Training 使用针对游戏的匹配字节。二进制扫描无法证明每个 DLL 都可公开再分发。公开 ZIP 一律拒绝 NRO、插件 DLL、游戏库和 dump。需要同步已在本地合法生成的 DLL 时，在 release 命令加 `--plugin-digest training_modpack`，可重复。生成器只读取 build/lite-split/preset/build 的 DLL 散列和翻译输入指纹。测试机在升级前可将自己具备使用权的匹配文件放到 `portable/plugin-cache/<小写 SHA256>.dll`。只有指纹、散列和模块检查匹配才替换现有受管 DLL，缺缓存保留原 DLL。新插件仍需已缓存的 DLL 或本地 NRO 编译器。普通 `A64HookFunction` 请求由 Windows 运行时处理，便携包会保留 `dump/skyline/hooks.txt` 中的历史记录。排查时在 `build/play.log` 中查找 `A64HookFunction` 和插件名，若出现 `NOT a function entry` 则该地址未安装 Hook。新增内联 Hook、指令补丁或已内联的调用可能需要新的私有基线。更新不会自动重链接游戏或修改自装 Mod。
 
 ## 着色器准备与对局验证
 

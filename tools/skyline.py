@@ -18,12 +18,10 @@ ARCropolis, nro_hook, the CSK Collection) are left out wherever a mod ships them
 is listed but not compiled into the game yet is left out at start-up (the log says so): build
 compiles it - the runtime and the plugins only, a minute or two, not the whole game.
 
-Hooks: plugins hook game functions with Skyline's A64HookFunction; the runtime does that
-through the dispatch tables, which reach every indirect call. A function the game calls
-directly as well needs it built in: the runtime lists every hook target it is asked for in
-dump/skyline/hooks.txt, and the targets the generated C calls directly are made hookable
-(tools/recomp.py HOOKABLE) by the next build, which regenerates the C of the modules they are in
-(that takes long for main: tens of minutes)."""
+Hooks: the Windows runtime handles A64HookFunction through dispatch tables, hook slots and
+entry detours. dump/skyline/hooks.txt records these calls as well as inline points. Only
+the latter require an instruction site in the generated code. A source build can also
+regenerate callers where the compiler inlined a hooked function (see stale_hooks)."""
 import contextlib
 import filecmp
 import hashlib
@@ -409,6 +407,27 @@ def targets(folder, filename):
             yield (parts[0], int(parts[1], 16), *parts[2:4])
 
 
+def _portable_text_size(p, mod):
+    """Bound observed A64HookFunction offsets. rt_hook_function checks the actual entry.
+
+    Boot limits are the 13.0.5 RtModule.text_size values, before page rounding.
+    For a dynamically loaded NRO use its own text segment, never the entire image.
+    """
+    boot_text = {"main": 0x39c8440, "subsdk0": 0x36c870, "sdk": 0x540950}
+    image = Path(p.modules, mod + ".reloc.bin")
+    if not image.is_file():
+        return 0
+    size = image.stat().st_size
+    if mod in boot_text:
+        return min(size, boot_text[mod])
+    with image.open("rb") as f:
+        header = f.read(0x28)
+    if len(header) != 0x28 or header[0x10:0x14] != b"NRO0":
+        return 0
+    start, length = struct.unpack_from("<II", header, 0x20)
+    return length if start == 0 and length <= size else 0
+
+
 def missing_targets(tree, include_seed=False, extra=None):
     """Compare observed requests to the actual generated module, falling back to the
     distributed contract only before a build. Never invoke clang to answer this."""
@@ -419,23 +438,28 @@ def missing_targets(tree, include_seed=False, extra=None):
     bases.update({r[0]: int(r[1], 16) for r in modcache.read_bases(os.path.join(p.nro, "bases.txt"))})
     missing = []
     extra = extra or {}
+    portable = Path(tree, "portable-manifest.json").is_file() and windows_game_dll(tree)
+    split = portable and all(Path(tree, "build", n).is_file() for n in ("ssbu_game.dll", "ssbu.exe"))
+    contract = Path(tree, "build/training-targets.json")
     for file in ("hooks.txt", "patches.txt"):
         seeded = set(targets(SEED, file))
         if file == "hooks.txt":
             seeded.update(("main", int(h.split()[1], 16), *h.split()[2:]) for h in NATIVE_HOOKS)
-        # Only the Training targets verified by the packager against this split build.
-        # Unseen hook requests still follow the ordinary M2-A guard.
-        contract = Path(tree, "build/training-targets.json")
-        if (Path(tree, "portable-manifest.json").is_file() and windows_game_dll(tree)
-                and contract.is_file()):
+        if portable and contract.is_file():
             seeded.update(tuple(row) for row in json.loads(contract.read_text(encoding="utf-8"))[file])
             if file == "hooks.txt":
                 import lite_presets
                 seeded.update(lite_presets.TRAINING_RUNTIME_HOOKS)
-        requested = set(targets(p.skyline, file))
+        observed = set(targets(p.skyline, file))
+        required = set(extra.get(file, ()))
+        requested = observed | required
+        dynamic = {}
+        if split and file == "hooks.txt":
+            for row in observed - seeded - required:
+                if len(row) == 2 and row[0] in bases and row[1] >= 0 and row[1] % 4 == 0:
+                    dynamic.setdefault(row[0], set()).add(row)
         if include_seed:
             requested |= seeded
-        requested.update(extra.get(file, ()))
         for mod in sorted({r[0] for r in requested}):
             if not re.fullmatch(r"[A-Za-z0-9_]+", mod):
                 raise ValueError(f"Invalid Skyline module {mod!r}")
@@ -443,6 +467,13 @@ def missing_targets(tree, include_seed=False, extra=None):
             table = folder / "g_module.c"
             compiled = table.is_file() or (folder / "c_trimmed.txt").is_file()
             have = set()
+            # A split install has no generated game tables to inspect. Its history
+            # includes successful dynamic hooks too. Do not turn those observations
+            # into permanent relink requests, even after their mod is switched off.
+            # Explicit build requirements, inline sites and patches stay strict.
+            if mod in dynamic and not compiled:
+                limit = _portable_text_size(p, mod)
+                have.update(r for r in dynamic[mod] if r[1] < limit)
             if compiled and file == "hooks.txt":
                 have.update((mod, int(x, 16), "inline") for x in lines(folder / "inline_hooks.txt") if x.strip())
                 if mod in bases and table.is_file():

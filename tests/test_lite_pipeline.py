@@ -1,6 +1,7 @@
 """Real list/placement/cache code on a synthetic tree, with no game inputs."""
 import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import unittest
@@ -61,6 +62,70 @@ class Pipeline(unittest.TestCase):
             skyline.guard(self.root)
         skyline.guard(self.root, allow_relink=True)
 
+    def portable(self):
+        self.put("portable-manifest.json", b"{}")
+        self.put("build/ssbu.exe")
+        self.put("build/ssbu_game.dll")
+        with self.put("dump/modules/main.reloc.bin").open("wb") as f:
+            f.truncate(0x1400000)
+
+    def test_portable_observed_function_hooks_survive_repeated_prepare(self):
+        self.portable()
+        hooks = b"main 139ae60\nmain 139b550\nmain bca0\n"
+        path = self.put("dump/skyline/hooks.txt", hooks)
+        self.put("mods/Example/plugin.nro", nro())
+        mods.check_code(self.tree, str(self.root / "mods/Example"))
+        # Even after turning the mod off, its persisted targets are present.
+        for _ in range(2):
+            skyline.prepare(str(self.root), 1)
+            self.assertTrue(path.read_bytes().startswith(hooks))
+        self.assertEqual(skyline.missing_targets(self.root, include_seed=True), [])
+        with self.assertRaisesRegex(skyline.RelinkRequired, "139ae60"):
+            skyline.guard(self.root, extra={"hooks.txt": [("main", 0x139ae60)]})
+        with self.assertRaisesRegex(skyline.RelinkRequired, "independent"):
+            skyline.guard(self.root, reason="independent build prerequisite")
+
+    def test_portable_does_not_promote_inline_patch_or_invalid_targets(self):
+        self.portable()
+        self.put("dump/skyline/hooks.txt", b"main bca0\nmain bca0 inline\nmain bca1\n"
+                 b"main 1400000\nmain -4\nunknown bca0\n")
+        self.put("dump/skyline/patches.txt", b"main bca0 00000001 00000002 example\n")
+        self.assertCountEqual(skyline.missing_targets(self.root), [
+            "inline main+0xbca0", "hook main+0xbca1", "hook main+0x1400000",
+            "hook main+0x-4", "hook unknown+0xbca0", "patch main+0xbca0 00000001->00000002"])
+        with self.assertRaisesRegex(skyline.RelinkRequired, "inline.*patch"):
+            skyline.prepare(str(self.root), 1)
+
+    def test_portable_requires_split_game_and_module_image_without_generated_table(self):
+        self.portable()
+        self.put("dump/skyline/hooks.txt", b"main bca0\n")
+        for name in ("portable-manifest.json", "build/ssbu.exe", "build/ssbu_game.dll",
+                     "dump/modules/main.reloc.bin"):
+            path = self.root / name
+            with self.subTest(name=name):
+                tmp = path.rename(path.with_suffix(".held"))
+                try:
+                    with self.assertRaisesRegex(skyline.RelinkRequired, "bca0"):
+                        skyline.guard(self.root)
+                finally:
+                    tmp.rename(path)
+        self.put("build/main/g_module.c")
+        with self.assertRaisesRegex(skyline.RelinkRequired, "bca0"):
+            skyline.guard(self.root)
+
+    def test_portable_nro_uses_registered_text_range(self):
+        self.portable()
+        image = bytearray(512)
+        image[16:20] = b"NRO0"
+        struct.pack_into("<II", image, 0x20, 0, 256)
+        self.put("dump/modules/lua2cpp_test.reloc.bin", image)
+        self.put("dump/skyline/hooks.txt", b"lua2cpp_test fc\nlua2cpp_test 100\n")
+        self.assertEqual(len(skyline.missing_targets(self.root)), 2)
+        self.put("dump/nro/bases.txt", b"lua2cpp_test 7200000000 7200000200 TEST\n")
+        self.assertEqual(skyline.missing_targets(self.root), ["hook lua2cpp_test+0x100"])
+        self.put("dump/modules/lua2cpp_test.reloc.bin", b"bad image")
+        self.assertEqual(len(skyline.missing_targets(self.root)), 2)
+
     def test_existing_build_can_cover_non_seed_targets(self):
         self.put("dump/skyline/hooks.txt", b"main abc0\nmain abc4 inline\n")
         self.put("build/main/g_module.c", b"GuestFn f_710000abc0_orig;")
@@ -91,6 +156,8 @@ class Pipeline(unittest.TestCase):
         import recomp
         exe = self.put("build/ssbu.exe")
         lib = self.put("build/ssbu_game.dll")
+        self.portable()
+        self.put("dump/skyline/hooks.txt", b"main 139ae60\nmain 139b550\n")
         original = [(f.stat().st_mtime_ns, f.read_bytes()) for f in (exe, lib)]
         src = self.put("mods/Example/plugin.nro", nro(b"example"))
         self.switch(True)
